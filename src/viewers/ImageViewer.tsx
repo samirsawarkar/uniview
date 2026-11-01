@@ -4,7 +4,7 @@ import { Loading, Spacer, Toolbar, useLoad, useReady } from "./common";
 import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
-export default function ImageViewer({ source, detection, onReady }: ViewerProps) {
+export default function ImageViewer({ source, detection, onReady, active = true }: ViewerProps) {
   const url = useLoad(() => source.url(), [source]);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -15,6 +15,7 @@ export default function ImageViewer({ source, detection, onReady }: ViewerProps)
       label={detection.label}
       natural={natural}
       onReady={onReady}
+      active={active}
       render={(style) => (
         <img
           src={url}
@@ -30,11 +31,12 @@ export default function ImageViewer({ source, detection, onReady }: ViewerProps)
 }
 
 /** Fit, zoom, pan and rotate any image-like content. */
-export function ZoomStage({ label, natural, onReady, render }: {
+export function ZoomStage({ label, natural, onReady, render, active = true }: {
   label: string;
   natural: { w: number; h: number } | null;
   onReady: () => void;
   render: (style: React.CSSProperties) => React.ReactNode;
+  active?: boolean;
 }) {
   const [zoom, setZoom] = useState<"fit" | number>("fit");
   const [rotation, setRotation] = useState(0);
@@ -65,6 +67,7 @@ export function ZoomStage({ label, natural, onReady, render }: {
     max: 16,
     fit,
     onResetToFit: () => setZoom("fit"),
+    enabled: active,
   });
 
   const isLarger = !!natural && (nw * scale > box.w || nh * scale > box.h);

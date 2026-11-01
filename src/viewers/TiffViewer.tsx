@@ -47,7 +47,7 @@ export function decodeTiffPage(buf: ArrayBuffer, page: Page): Uint8Array {
   }
 }
 
-export default function TiffViewer({ source, onReady }: ViewerProps) {
+export default function TiffViewer({ source, onReady, active = true }: ViewerProps) {
   const data = useLoad(async (signal) => {
     const buf = await readAllChecked(source, signal, 256 * 1024 * 1024);
     return { buf, pages: tiffPages(buf) };
@@ -66,7 +66,7 @@ export default function TiffViewer({ source, onReady }: ViewerProps) {
           ))}
         </div>
       )}
-      <ZoomStage label="TIFF image" natural={{ w: page.width, h: page.height }} onReady={onReady} render={(style) => <TiffCanvas width={page.width} height={page.height} rgba={rgba} style={style} />} />
+      <ZoomStage label="TIFF image" natural={{ w: page.width, h: page.height }} onReady={onReady} active={active} render={(style) => <TiffCanvas width={page.width} height={page.height} rgba={rgba} style={style} />} />
     </div>
   );
 }

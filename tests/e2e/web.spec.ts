@@ -273,6 +273,60 @@ test("Ctrl+wheel zooms a text file", async ({ page }) => {
   }).toBeGreaterThan(1.0);
 });
 
+test("Ctrl+wheel over the tab bar cannot change browser page zoom", async ({ page }) => {
+  await open(page, "pixel.png");
+  const before = await page.evaluate(() => ({ dpr: window.devicePixelRatio, width: window.innerWidth }));
+  await page.getByRole("tablist", { name: "Open files" }).hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  const after = await page.evaluate(() => ({ dpr: window.devicePixelRatio, width: window.innerWidth }));
+  expect(after).toEqual(before);
+});
+
+test("keyboard zoom leaves a hidden tab alone", async ({ page }) => {
+  await open(page, "pixel.png");
+  await open(page, "notes.md");
+  const hiddenZoom = page.locator(".tab-panel[hidden]").getByTitle("Fit to window");
+  const start = await hiddenZoom.innerText();
+  await panel(page).locator(".zoom-content").click();
+  await page.keyboard.down("Control");
+  await page.keyboard.press("=");
+  await page.keyboard.up("Control");
+  await expect.poll(async () => {
+    const z = await panel(page).locator(".zoom-content").evaluate((el) => getComputedStyle(el).zoom);
+    return parseFloat(z);
+  }).toBeGreaterThan(1.0);
+  expect(await hiddenZoom.innerText()).toBe(start);
+});
+
+test("double-click on a PDF: glyph keeps word selection, empty page area zooms", async ({ page }) => {
+  await open(page, "report.pdf");
+  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  await expect(zoomBtn).toBeVisible();
+  const fitPercent = parseInt(await zoomBtn.innerText(), 10);
+  const pages = panel(page).locator(".pdf-pages");
+  await pages.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeLessThan(fitPercent);
+  const reduced = parseInt(await zoomBtn.innerText(), 10);
+
+  // A double-click below the rendered lines hits the text layer, which covers the page, but no glyph.
+  const pdfPage = panel(page).locator(".pdf-pages-inner > div").first();
+  const box = await pdfPage.boundingBox();
+  if (!box) throw new Error("Could not measure the PDF page");
+  await pdfPage.click({ position: { x: box.width / 2, y: box.height - 12 }, clickCount: 2 });
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeGreaterThan(reduced);
+
+  const zoomed = parseInt(await zoomBtn.innerText(), 10);
+  await panel(page).locator(".textLayer span").first().dblclick();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).not.toBe("");
+  expect(parseInt(await zoomBtn.innerText(), 10)).toBe(zoomed);
+});
+
 test("two-finger pinch zooms PDF on mobile", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP pinch requires Chromium");
   await open(page, "report.pdf");

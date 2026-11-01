@@ -14,7 +14,7 @@ const asset = (p: string) => new URL(`pdfjs/${p}`, document.baseURI).href;
 
 type Zoom = "fit" | number;
 
-export default function PdfViewer({ source, onReady }: ViewerProps) {
+export default function PdfViewer({ source, onReady, active = true }: ViewerProps) {
   const doc = useLoad(async (signal) => {
     try {
       return await loadPdf(
@@ -43,10 +43,10 @@ export default function PdfViewer({ source, onReady }: ViewerProps) {
   useEffect(() => () => void doc?.task.destroy(), [doc]);
 
   if (!doc) return <Loading />;
-  return <PdfDocument doc={doc.doc} onReady={onReady} />;
+  return <PdfDocument doc={doc.doc} onReady={onReady} active={active} />;
 }
 
-function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => void }) {
+function PdfDocument({ doc, onReady, active }: { doc: PDFDocumentProxy; onReady: () => void; active: boolean }) {
   const [zoom, setZoom] = useState<Zoom>("fit");
   const [page, setPage] = useState(1);
   const [width, setWidth] = useState(0);
@@ -89,6 +89,7 @@ function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => v
     fit: fitScale,
     onResetToFit: () => setZoom("fit"),
     onPreview: setPreview,
+    enabled: active,
   });
 
   const onScroll = useCallback(() => {

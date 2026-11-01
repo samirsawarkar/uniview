@@ -10,13 +10,13 @@ const MIME: Record<string, string> = {
   css: "text/css", ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2", mp3: "audio/mpeg", mp4: "video/mp4",
 };
 
-export default function EpubViewer({ source, onReady }: ViewerProps) {
+export default function EpubViewer({ source, onReady, active = true }: ViewerProps) {
   const book = useLoad(async (signal) => parseEpub(await readAllChecked(source, signal)), [source]);
   if (!book) return <Loading label="Opening book…" />;
-  return <Reader book={book} onReady={onReady} />;
+  return <Reader book={book} onReady={onReady} active={active} />;
 }
 
-function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
+function Reader({ book, onReady, active }: { book: Book; onReady: () => void; active: boolean }) {
   const [index, setIndex] = useState(0);
   const [fontScale, setFontScale] = useState(1);
   const [tocOpen, setTocOpen] = useState(true);
@@ -35,6 +35,7 @@ function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
     fit: 1,
     skipDoubleClick: true,
     additionalTarget: docTarget,
+    enabled: active,
   });
 
   useEffect(() => () => {

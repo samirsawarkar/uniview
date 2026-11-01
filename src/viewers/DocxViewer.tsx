@@ -6,7 +6,7 @@ import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./c
 import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
-export default function DocxViewer({ source, onReady }: ViewerProps) {
+export default function DocxViewer({ source, onReady, active = true }: ViewerProps) {
   const data = useLoad(async (signal) => {
     const buf = await readAllChecked(source, signal);
     // docx-preview inflates the archive itself without limits; prove it is not a bomb first.
@@ -28,6 +28,7 @@ export default function DocxViewer({ source, onReady }: ViewerProps) {
     max: 3,
     fit: 1,
     skipDoubleClick: true,
+    enabled: active,
   });
 
   useEffect(() => {

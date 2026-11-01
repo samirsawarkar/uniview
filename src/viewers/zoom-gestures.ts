@@ -101,8 +101,18 @@ export function useZoomGestures(
 
     let lastTapTime = 0;
     let lastTapPos = { x: 0, y: 0 };
+    let tapStart: { x: number; y: number; t: number } | null = null;
+
+    // A pending wheel preview would otherwise land after (and undo) a later keyboard/pinch zoom.
+    const cancelWheelPreview = () => {
+      if (wheelDebounceTimer !== null) window.clearTimeout(wheelDebounceTimer);
+      wheelDebounceTimer = null;
+      wheelPreviewZoom = null;
+      optionsRef.current.onPreview?.(null);
+    };
 
     const handleDoubleTapOrClick = (clientX: number, clientY: number) => {
+      cancelWheelPreview();
       const { zoom, setZoom, fit = 1, min, max, onResetToFit } = optionsRef.current;
       const isZoomed = Math.abs(zoom - fit) > 0.02;
       const targetZoom = isZoomed ? fit : clampZoom(2.0, min, max);
@@ -115,6 +125,7 @@ export function useZoomGestures(
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (optionsRef.current.enabled === false) return;
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       const { zoom, setZoom, min, max, onPreview } = optionsRef.current;
@@ -158,8 +169,11 @@ export function useZoomGestures(
     };
 
     const onTouchStart = (e: TouchEvent) => {
+      if (optionsRef.current.enabled === false) return;
       if (e.touches.length === 2) {
         e.preventDefault();
+        cancelWheelPreview();
+        tapStart = null;
         const t1 = e.touches[0]!;
         const t2 = e.touches[1]!;
         const dist = Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -175,10 +189,12 @@ export function useZoomGestures(
       } else if (e.touches.length === 1) {
         // Single touch preserves native scroll; no preventDefault.
         pinchState = null;
+        tapStart = { x: e.touches[0]!.clientX, y: e.touches[0]!.clientY, t: Date.now() };
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (optionsRef.current.enabled === false) return;
       if (e.touches.length === 2 && pinchState) {
         e.preventDefault();
         const t1 = e.touches[0]!;
@@ -210,6 +226,10 @@ export function useZoomGestures(
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      if (optionsRef.current.enabled === false) {
+        pinchState = null;
+        return;
+      }
       if (pinchState) {
         const { onPreview, setZoom } = optionsRef.current;
         if (onPreview) {
@@ -221,6 +241,15 @@ export function useZoomGestures(
       } else if (e.changedTouches.length === 1 && e.touches.length === 0) {
         const t = e.changedTouches[0]!;
         const now = Date.now();
+        // A finger that travelled or lingered was a scroll/drag, not a tap.
+        const moved = tapStart ? Math.hypot(t.clientX - tapStart.x, t.clientY - tapStart.y) : Infinity;
+        const held = tapStart ? now - tapStart.t : Infinity;
+        tapStart = null;
+        if (moved > 10 || held > 300) {
+          lastTapTime = 0;
+          return;
+        }
+        if (optionsRef.current.skipDoubleClick) return;
         const dt = now - lastTapTime;
         const dist = Math.hypot(t.clientX - lastTapPos.x, t.clientY - lastTapPos.y);
         if (dt < 300 && dist < 30) {
@@ -234,8 +263,14 @@ export function useZoomGestures(
     };
 
     const onDblClick = (e: MouseEvent) => {
+      if (optionsRef.current.enabled === false) return;
+      const target = e.target as HTMLElement | null;
+      // A PDF's text layer spans the whole page: only a hit on an actual glyph keeps native word selection.
+      const layer = target?.closest?.(".textLayer") ?? null;
+      const glyph = layer ? target?.closest?.("span") : null;
+      if (layer && glyph && layer.contains(glyph)) return;
+      if (!layer && target?.closest?.(".code, .prose, .json-tree, .cell")) return;
       if (optionsRef.current.skipDoubleClick) return;
-      if ((e.target as HTMLElement)?.closest?.(".textLayer, .code, .prose, .json-tree, .cell")) return;
       e.preventDefault();
       handleDoubleTapOrClick(e.clientX, e.clientY);
     };
@@ -243,23 +278,27 @@ export function useZoomGestures(
     const onKeyDown = (e: KeyboardEvent) => {
       if (optionsRef.current.enabled === false) return;
       if (!e.ctrlKey && !e.metaKey) return;
-      if ((e.target as HTMLElement)?.closest?.("input, textarea")) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.isContentEditable || target?.closest?.("input, textarea, [contenteditable]")) return;
       const { zoom, setZoom, fit = 1, min, max, onResetToFit } = optionsRef.current;
 
       if (e.key === "=" || e.key === "+") {
         e.preventDefault();
+        cancelWheelPreview();
         const nextZoom = clampZoom(zoom * 1.25, min, max);
         const rect = el.getBoundingClientRect();
         adjustScroll(el, rect.left + rect.width / 2, rect.top + rect.height / 2, zoom, nextZoom);
         setZoom(nextZoom);
       } else if (e.key === "-" || e.key === "_") {
         e.preventDefault();
+        cancelWheelPreview();
         const nextZoom = clampZoom(zoom / 1.25, min, max);
         const rect = el.getBoundingClientRect();
         adjustScroll(el, rect.left + rect.width / 2, rect.top + rect.height / 2, zoom, nextZoom);
         setZoom(nextZoom);
       } else if (e.key === "0") {
         e.preventDefault();
+        cancelWheelPreview();
         const rect = el.getBoundingClientRect();
         adjustScroll(el, rect.left + rect.width / 2, rect.top + rect.height / 2, zoom, fit);
         if (onResetToFit) onResetToFit();
