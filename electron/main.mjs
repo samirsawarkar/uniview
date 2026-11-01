@@ -335,10 +335,6 @@ function buildMenu() {
     {
       label: "View",
       submenu: [
-        { role: "resetZoom" },
-        { role: "zoomIn" },
-        { role: "zoomOut" },
-        { type: "separator" },
         { role: "togglefullscreen" },
         { type: "separator" },
         {
@@ -414,6 +410,7 @@ async function createWindow() {
       navigateOnDragDrop: false,
     },
   });
+  window.webContents.setVisualZoomLevelLimits(1, 1);
   if (!win) win = window;
   window.webContents.on("before-input-event", (event, input) => {
     if (isNewWindowShortcut(input)) {

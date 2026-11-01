@@ -2,11 +2,12 @@ import { useMemo, useState } from "react";
 import { decodeText } from "../core/zip";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
 import { CodeBlock } from "./TextViewer";
+import { ZoomWrapper } from "./ZoomWrapper";
 import type { ViewerProps } from "./types";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
-export default function JsonViewer({ source, onReady }: ViewerProps) {
+export default function JsonViewer({ source, onReady, active = true }: ViewerProps) {
   const text = useLoad(async (signal) => decodeText(new Uint8Array(await readAllChecked(source, signal, 64 * 1024 * 1024))), [source]);
   const parsed = useMemo(() => {
     if (text === undefined) return undefined;
@@ -28,13 +29,13 @@ export default function JsonViewer({ source, onReady }: ViewerProps) {
         <Spacer />
         {!parsed.ok && <span className="warn small">Not valid JSON: {parsed.error}</span>}
       </Toolbar>
-      <div className="scroll">
+      <ZoomWrapper active={active}>
         {showTree ? (
           <div className="json-tree" data-testid="json-tree"><Node value={parsed.value} name={null} depth={0} /></div>
         ) : (
           <CodeBlock text={parsed.ok ? JSON.stringify(parsed.value, null, 2) : text} language="json" wrap={false} />
         )}
-      </div>
+      </ZoomWrapper>
     </div>
   );
 }

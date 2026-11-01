@@ -3,6 +3,7 @@ import { formatBytes } from "../core/errors";
 import { isUtf8 } from "../core/detect";
 import { Loading, Spacer, Toolbar, useReady } from "./common";
 import { highlight } from "./highlight";
+import { ZoomWrapper } from "./ZoomWrapper";
 import type { ViewerProps } from "./types";
 
 /** Bytes read per page, so a multi-gigabyte log opens instantly. */
@@ -14,7 +15,7 @@ function encodingOf(head: Uint8Array): string {
   return "utf-8";
 }
 
-export default function TextViewer({ source, detection, onReady }: ViewerProps) {
+export default function TextViewer({ source, detection, onReady, active = true }: ViewerProps) {
   const [text, setText] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(0);
   const [wrap, setWrap] = useState(true);
@@ -66,14 +67,14 @@ export default function TextViewer({ source, detection, onReady }: ViewerProps) 
         <Spacer />
         <span className="muted small">{formatBytes(loaded)}{more ? ` of ${formatBytes(total)}` : ""}</span>
       </Toolbar>
-      <div className="scroll">
+      <ZoomWrapper active={active}>
         <CodeBlock text={text} language={detection.language} wrap={wrap} />
         {more && (
           <div className="load-more">
             <button onClick={() => void loadMore(loaded)}>Load the next {formatBytes(Math.min(TEXT_PAGE, total - loaded))}</button>
           </div>
         )}
-      </div>
+      </ZoomWrapper>
     </div>
   );
 }

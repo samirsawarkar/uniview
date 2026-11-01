@@ -252,7 +252,7 @@ describe("Home UI", () => {
       }),
       onChanged: vi.fn().mockReturnValue(() => {}),
     };
-    (window as any).uniview = { share: mockShare };
+    (window as any).uniview = {};
     (mockBridge as any).share = mockShare;
 
     const rootWithBridge = createRoot(container);
