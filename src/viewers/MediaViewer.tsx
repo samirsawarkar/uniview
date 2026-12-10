@@ -1,6 +1,25 @@
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FileSource } from "../core/types";
 import { Loading, useLoad, useReady } from "./common";
 import type { ViewerProps } from "./types";
+import {
+  CAPTION_SIZES,
+  OPACITY_PRESETS,
+  SPEED_PRESETS,
+  isEditableTarget,
+  keyToAction,
+  type PlayerAction,
+} from "./media/shortcuts";
+import {
+  noServices,
+  resumeKey,
+  type Cue,
+  type MediaInfo,
+  type MediaServices,
+  type StreamInfo,
+  type SubtitleTrack,
+} from "./media/services";
+import "./media/player.css";
 
 export function mediaErrorText(code: number): { message: string; decoderNote: boolean } {
   if (code === 1) {
@@ -24,41 +43,1076 @@ export function mediaErrorText(code: number): { message: string; decoderNote: bo
   };
 }
 
-export default function MediaViewer({ source, detection, onReady }: ViewerProps) {
-  const url = useLoad(() => source.url(), [source]);
+interface CaptionStyle {
+  sizeIdx: number;
+  textColor: string;
+  bgOpacityIdx: number;
+  textOpacityIdx: number;
+  windowOpacityIdx: number;
+}
+
+const DEFAULT_CAPTION_STYLE: CaptionStyle = {
+  sizeIdx: 2,
+  textColor: "#ffffff",
+  bgOpacityIdx: 3,
+  textOpacityIdx: 4,
+  windowOpacityIdx: 0,
+};
+
+const STORAGE_PREFIX = "uniview.player.";
+
+function readBool(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(STORAGE_PREFIX + key);
+    return v === null ? fallback : v === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+function readNum(key: string, fallback: number): number {
+  try {
+    const v = localStorage.getItem(STORAGE_PREFIX + key);
+    if (v === null) return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readCaptionStyle(): CaptionStyle {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + "captionStyle");
+    if (!raw) return DEFAULT_CAPTION_STYLE;
+    return { ...DEFAULT_CAPTION_STYLE, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_CAPTION_STYLE;
+  }
+}
+
+function writeStorage(key: string, value: string): void {
+  try {
+    localStorage.setItem(STORAGE_PREFIX + key, value);
+  } catch {
+    // ignore storage quota / private mode errors
+  }
+}
+
+function formatTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "0:00";
+  const s = Math.floor(seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(sec)}` : `${m}:${pad(sec)}`;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+type MenuPanel = "closed" | "main" | "speed" | "subtitles" | "subtitleStyle" | "audio";
+
+export interface MediaViewerProps extends ViewerProps {
+  services?: MediaServices;
+}
+
+export default function MediaViewer({
+  source,
+  detection,
+  onReady,
+  onOpen,
+  active = true,
+  services = noServices,
+}: MediaViewerProps) {
+  const directUrl = useLoad(() => source.url(), [source]);
+  const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const progressRef = useRef<HTMLDivElement | null>(null);
+
   const [ready, setReady] = useState(false);
   const [errorInfo, setErrorInfo] = useState<{ message: string; decoderNote: boolean } | null>(null);
-  useReady(ready || !!errorInfo, onReady);
-  if (!url) return <Loading />;
+  const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
+  const [paused, setPaused] = useState(true);
+  const [buffering, setBuffering] = useState(false);
+  const [rawTime, setRawTime] = useState(0);
+  const [rawDuration, setRawDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+
+  const [volume, setVolume] = useState(() => clamp(readNum("volume", 1), 0, 1));
+  const [muted, setMuted] = useState(() => readBool("muted", false));
+  const [speed, setSpeed] = useState(1);
+  const [loop, setLoop] = useState(false);
+  const [showRemaining, setShowRemaining] = useState(false);
+  const [autoplay, setAutoplay] = useState(() => readBool("autoplay", false));
+
+  const [captionsOn, setCaptionsOn] = useState(() => readBool("captions", false));
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyle>(readCaptionStyle);
+  const [subTracks, setSubTracks] = useState<SubtitleTrack[]>([]);
+  const [activeSubId, setActiveSubId] = useState<string | null>(null);
+  const [cues, setCues] = useState<Cue[]>([]);
+
+  const [info, setInfo] = useState<MediaInfo | null>(null);
+  const [playlist, setPlaylist] = useState<FileSource[]>([]);
+  const [activeAudioTrack, setActiveAudioTrack] = useState<number | undefined>(undefined);
+
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [menuPanel, setMenuPanel] = useState<MenuPanel>("closed");
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showStats, setShowStats] = useState(false);
+
+  const [bubble, setBubble] = useState<string | null>(null);
+  const [centerFlash, setCenterFlash] = useState<"▶" | "❚❚" | null>(null);
+  const [hold2x, setHold2x] = useState(false);
+  const [touchRipple, setTouchRipple] = useState<{ side: "left" | "right"; seconds: number } | null>(null);
+  const [resumeToast, setResumeToast] = useState<number | null>(null);
+  const [ended, setEnded] = useState(false);
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+
+  const [hoverFrac, setHoverFrac] = useState<number | null>(null);
+  const [scrubFrac, setScrubFrac] = useState<number | null>(null);
+
+  const idleTimerRef = useRef<number | null>(null);
+  const bubbleTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const preHoldSpeedRef = useRef<number>(1);
+  const lastTapRef = useRef<{ time: number; side: "left" | "right"; count: number } | null>(null);
+  const resumeCheckedRef = useRef(false);
+
   const isVideo = detection.kind === "video";
-  const common = {
-    src: url,
-    controls: true,
-    autoPlay: false,
-    preload: "metadata" as const,
-    onLoadedMetadata: () => setReady(true),
-    onError: (e: React.SyntheticEvent<HTMLMediaElement>) => {
-      const code = e.currentTarget.error?.code ?? 4;
-      setErrorInfo(mediaErrorText(code));
-    },
-  };
+  const rKey = useMemo(() => resumeKey(source), [source]);
+
+  const totalDuration = streamInfo ? streamInfo.duration : rawDuration;
+  const displayTime = streamInfo ? streamInfo.startOffset + rawTime : rawTime;
+  const effectiveSrc = streamInfo ? streamInfo.url : directUrl ?? "";
+
+  useReady(ready || !!errorInfo, onReady);
+
+  const flashBubble = useCallback((text: string) => {
+    setBubble(text);
+    if (bubbleTimerRef.current) window.clearTimeout(bubbleTimerRef.current);
+    bubbleTimerRef.current = window.setTimeout(() => setBubble(null), 1200);
+  }, []);
+
+  const flashCenter = useCallback((icon: "▶" | "❚❚") => {
+    setCenterFlash(icon);
+    if (flashTimerRef.current) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setCenterFlash(null), 500);
+  }, []);
+
+  const resetIdleTimer = useCallback(() => {
+    setControlsVisible(true);
+    if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    if (isVideo && !paused && menuPanel === "closed" && !contextMenu) {
+      idleTimerRef.current = window.setTimeout(() => setControlsVisible(false), 3000);
+    }
+  }, [isVideo, paused, menuPanel, contextMenu]);
+
+  useEffect(() => {
+    resetIdleTimer();
+    return () => {
+      if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
+    };
+  }, [resetIdleTimer]);
+
+  // Load metadata services (info, subtitles, playlist)
+  useEffect(() => {
+    let cancelled = false;
+    resumeCheckedRef.current = false;
+    setStreamInfo(null);
+    setErrorInfo(null);
+    setEnded(false);
+    setUpNextCountdown(null);
+
+    services.info(source).then((res) => {
+      if (!cancelled) setInfo(res);
+    });
+    services.subtitles(source).then((tracks) => {
+      if (cancelled) return;
+      setSubTracks(tracks);
+      const first = tracks[0];
+      if (first) {
+        setActiveSubId(first.id);
+        services.loadSubtitle(source, first.id).then((loaded) => {
+          if (!cancelled) setCues(loaded);
+        });
+      }
+    });
+    services.playlist(source).then((list) => {
+      if (!cancelled) setPlaylist(list);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [source, services]);
+
+  // Sync volume, muted, speed, loop to element
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    el.volume = volume;
+    el.muted = muted;
+    el.playbackRate = speed;
+    el.loop = loop;
+  }, [volume, muted, speed, loop, effectiveSrc]);
+
+  const applyVolume = useCallback((next: number) => {
+    const clamped = Math.round(clamp(next, 0, 1) * 100) / 100;
+    setVolume(clamped);
+    writeStorage("volume", String(clamped));
+    if (mediaRef.current) mediaRef.current.volume = clamped;
+    flashBubble(`${Math.round(clamped * 100)}%`);
+  }, [flashBubble]);
+
+  const toggleMute = useCallback(() => {
+    setMuted((prev) => {
+      const next = !prev;
+      writeStorage("muted", String(next));
+      if (mediaRef.current) mediaRef.current.muted = next;
+      flashBubble(next ? "Muted" : `${Math.round(volume * 100)}%`);
+      return next;
+    });
+  }, [flashBubble, volume]);
+
+  const seekTo = useCallback(async (targetSeconds: number) => {
+    const el = mediaRef.current;
+    if (!el) return;
+    const maxDur = totalDuration > 0 ? totalDuration : el.duration || 0;
+    const target = clamp(targetSeconds, 0, maxDur || targetSeconds);
+
+    if (streamInfo && services.stream) {
+      const streamEnd = streamInfo.startOffset + bufferedEnd;
+      if (target < streamInfo.startOffset || target > streamEnd + 10) {
+        const nextStream = await services.stream(source, { start: target, audioTrack: activeAudioTrack });
+        if (nextStream) {
+          setStreamInfo(nextStream);
+          setRawTime(0);
+          return;
+        }
+      }
+      el.currentTime = Math.max(0, target - streamInfo.startOffset);
+      setRawTime(el.currentTime);
+      return;
+    }
+
+    el.currentTime = target;
+    setRawTime(target);
+  }, [totalDuration, streamInfo, services, bufferedEnd, source, activeAudioTrack]);
+
+  const togglePlay = useCallback(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    setEnded(false);
+    setUpNextCountdown(null);
+    if (el.paused) {
+      void el.play();
+      flashCenter("▶");
+    } else {
+      el.pause();
+      flashCenter("❚❚");
+    }
+  }, [flashCenter]);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void el.requestFullscreen?.();
+    }
+  }, []);
+
+  const currentIndex = useMemo(
+    () => playlist.findIndex((p) => (p.path ?? p.name) === (source.path ?? source.name)),
+    [playlist, source],
+  );
+  const nextItem = currentIndex >= 0 && currentIndex + 1 < playlist.length ? playlist[currentIndex + 1] : null;
+  const prevItem = currentIndex > 0 ? playlist[currentIndex - 1] : null;
+
+  const openPlaylistItem = useCallback((item: FileSource | null) => {
+    if (item) onOpen([item]);
+  }, [onOpen]);
+
+  const handleAction = useCallback((action: PlayerAction) => {
+    const el = mediaRef.current;
+    switch (action.type) {
+      case "togglePlay":
+        togglePlay();
+        break;
+      case "seek":
+        void seekTo(displayTime + action.delta);
+        flashBubble(`${action.delta > 0 ? "+" : ""}${action.delta} seconds`);
+        break;
+      case "volume":
+        applyVolume(volume + action.delta);
+        break;
+      case "toggleMute":
+        toggleMute();
+        break;
+      case "toggleFullscreen":
+        toggleFullscreen();
+        break;
+      case "toggleCaptions":
+        setCaptionsOn((prev) => {
+          const next = !prev;
+          writeStorage("captions", String(next));
+          return next;
+        });
+        break;
+      case "captionSize":
+        setCaptionStyle((prev) => {
+          const next = {
+            ...prev,
+            sizeIdx: clamp(prev.sizeIdx + action.delta, 0, CAPTION_SIZES.length - 1),
+          };
+          writeStorage("captionStyle", JSON.stringify(next));
+          return next;
+        });
+        break;
+      case "cycleCaptionBgOpacity":
+        setCaptionStyle((prev) => {
+          const next = { ...prev, bgOpacityIdx: (prev.bgOpacityIdx + 1) % OPACITY_PRESETS.length };
+          writeStorage("captionStyle", JSON.stringify(next));
+          return next;
+        });
+        break;
+      case "cycleCaptionTextOpacity":
+        setCaptionStyle((prev) => {
+          const next = { ...prev, textOpacityIdx: (prev.textOpacityIdx + 1) % OPACITY_PRESETS.length };
+          writeStorage("captionStyle", JSON.stringify(next));
+          return next;
+        });
+        break;
+      case "cycleCaptionWindowOpacity":
+        setCaptionStyle((prev) => {
+          const next = { ...prev, windowOpacityIdx: (prev.windowOpacityIdx + 1) % OPACITY_PRESETS.length };
+          writeStorage("captionStyle", JSON.stringify(next));
+          return next;
+        });
+        break;
+      case "seekPercent":
+        if (totalDuration > 0) void seekTo(totalDuration * action.fraction);
+        break;
+      case "seekStart":
+        void seekTo(0);
+        break;
+      case "seekEnd":
+        if (totalDuration > 0) void seekTo(totalDuration);
+        break;
+      case "frameStep":
+        if (el && el.paused) {
+          void seekTo(displayTime + action.direction * (1 / 30));
+        }
+        break;
+      case "speedStep": {
+        const idx = SPEED_PRESETS.indexOf(speed as (typeof SPEED_PRESETS)[number]);
+        const cur = idx >= 0 ? idx : SPEED_PRESETS.indexOf(1);
+        const nextIdx = (cur + action.direction + SPEED_PRESETS.length) % SPEED_PRESETS.length;
+        const nextSpeed = SPEED_PRESETS[nextIdx] ?? 1;
+        setSpeed(nextSpeed);
+        if (el) el.playbackRate = nextSpeed;
+        flashBubble(`${nextSpeed}×`);
+        break;
+      }
+      case "playlistStep":
+        openPlaylistItem((action.direction > 0 ? nextItem : prevItem) ?? null);
+        break;
+      case "chapterStep": {
+        const chapters = info?.chapters ?? [];
+        if (chapters.length === 0) break;
+        const idx = chapters.findIndex((c) => displayTime >= c.start && displayTime < c.end);
+        const targetIdx = clamp((idx >= 0 ? idx : 0) + action.direction, 0, chapters.length - 1);
+        const targetChapter = chapters[targetIdx];
+        if (targetChapter) void seekTo(targetChapter.start);
+        break;
+      }
+      case "toggleShortcuts":
+        setShowShortcuts((s) => !s);
+        break;
+    }
+  }, [
+    togglePlay,
+    seekTo,
+    displayTime,
+    flashBubble,
+    applyVolume,
+    volume,
+    toggleMute,
+    toggleFullscreen,
+    totalDuration,
+    speed,
+    openPlaylistItem,
+    nextItem,
+    prevItem,
+    info,
+  ]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      const action = keyToAction(e, { paused: mediaRef.current?.paused ?? paused });
+      if (!action) return;
+      e.preventDefault();
+      resetIdleTimer();
+      handleAction(action);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, paused, handleAction, resetIdleTimer]);
+
+  // Periodic resume save (every 5s while playing) + unmount save
+  useEffect(() => {
+    if (paused) return;
+    const id = window.setInterval(() => {
+      if (totalDuration > 0 && displayTime > 0) {
+        services.resume.set(rKey, displayTime, totalDuration);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [paused, totalDuration, displayTime, services, rKey]);
+
+  useEffect(() => {
+    return () => {
+      if (totalDuration > 0 && displayTime > 0 && !ended) {
+        services.resume.set(rKey, displayTime, totalDuration);
+      }
+    };
+  }, [totalDuration, displayTime, ended, services, rKey]);
+
+  // Autoplay-next countdown
+  useEffect(() => {
+    if (upNextCountdown === null) return;
+    if (upNextCountdown <= 0) {
+      openPlaylistItem(nextItem ?? null);
+      return;
+    }
+    const id = window.setTimeout(() => setUpNextCountdown((c) => (c !== null ? c - 1 : null)), 1000);
+    return () => window.clearTimeout(id);
+  }, [upNextCountdown, nextItem, openPlaylistItem]);
+
+  const handleLoadedMetadata = useCallback(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+    if (isVideo && el instanceof HTMLVideoElement && el.videoWidth === 0 && services.stream && !streamInfo) {
+      void services.stream(source, { start: 0, audioTrack: activeAudioTrack }).then((s) => {
+        if (s) setStreamInfo(s);
+      });
+      return;
+    }
+    setReady(true);
+    const dur = Number.isFinite(el.duration) ? el.duration : 0;
+    setRawDuration(dur);
+
+    if (!resumeCheckedRef.current) {
+      resumeCheckedRef.current = true;
+      const saved = services.resume.get(rKey);
+      const effDur = streamInfo ? streamInfo.duration : dur;
+      if (saved !== null && saved >= 10 && effDur > 0 && saved < effDur - Math.max(15, effDur * 0.05)) {
+        void seekTo(saved);
+        setResumeToast(saved);
+        window.setTimeout(() => setResumeToast(null), 5000);
+      }
+    }
+  }, [isVideo, services, streamInfo, source, activeAudioTrack, rKey, seekTo]);
+
+  const handleError = useCallback(async (e: React.SyntheticEvent<HTMLMediaElement>) => {
+    const code = e.currentTarget.error?.code ?? 4;
+    if ((code === 3 || code === 4) && services.stream && !streamInfo) {
+      const s = await services.stream(source, { start: 0, audioTrack: activeAudioTrack });
+      if (s) {
+        setStreamInfo(s);
+        return;
+      }
+    }
+    setErrorInfo(mediaErrorText(code));
+  }, [services, streamInfo, source, activeAudioTrack]);
+
+  const activeCue = useMemo(() => {
+    if (!captionsOn) return null;
+    return cues.find((c) => displayTime >= c.start && displayTime <= c.end) ?? null;
+  }, [captionsOn, cues, displayTime]);
+
+  const activeChapter = useMemo(() => {
+    const chapters = info?.chapters ?? [];
+    return chapters.find((c) => displayTime >= c.start && displayTime < c.end) ?? null;
+  }, [info, displayTime]);
+
+  if (!directUrl && !streamInfo) return <Loading />;
+
+  const playedPct = totalDuration > 0 ? clamp(((scrubFrac ?? (displayTime / totalDuration)) * 100), 0, 100) : 0;
+  const bufferedPct = totalDuration > 0 ? clamp((bufferedEnd / totalDuration) * 100, 0, 100) : 0;
+
   return (
-    <div className={`viewer media-viewer ${isVideo ? "is-video" : "is-audio"}`}>
+    <div
+      ref={stageRef}
+      className={`viewer media-viewer ${isVideo ? "is-video" : "is-audio"}`}
+      onMouseMove={resetIdleTimer}
+      onClick={() => setContextMenu(null)}
+    >
       {errorInfo ? (
         <div className="center-msg" role="alert">
           <strong>Cannot play “{source.name}”</strong>
           <span>{errorInfo.message}</span>
           {errorInfo.decoderNote && (
-            <span className="muted small">{detection.label}. UniView uses this device's own media decoders and bundles none, so playback depends on the formats this system supports.</span>
+            <span className="muted small">
+              {detection.label}. UniView uses this device&apos;s own media decoders and bundles none, so playback depends on the formats this system supports.
+            </span>
           )}
+          <button
+            type="button"
+            className="ytp-secondary-btn"
+            onClick={() => openPlaylistItem(source)}
+          >
+            Open the folder
+          </button>
         </div>
-      ) : isVideo ? (
-        <video {...common} playsInline data-testid="video" />
       ) : (
-        <div className="audio-card">
-          <div className="audio-art" aria-hidden>♪</div>
-          <div className="audio-title">{source.name}</div>
-          <audio {...common} data-testid="audio" />
+        <div
+          className={`ytp-stage ${!controlsVisible ? "is-idle" : ""}`}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            setContextMenu({ x: e.clientX, y: e.clientY });
+          }}
+        >
+          {isVideo ? (
+            <video
+              ref={(el) => { mediaRef.current = el; }}
+              className="ytp-video"
+              src={effectiveSrc}
+              playsInline
+              preload="metadata"
+              data-testid="video"
+              onLoadedMetadata={handleLoadedMetadata}
+              onTimeUpdate={(e) => {
+                const el = e.currentTarget;
+                setRawTime(el.currentTime);
+                if (el.buffered.length > 0) {
+                  setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+                }
+              }}
+              onPlay={() => { setPaused(false); setEnded(false); }}
+              onPause={() => {
+                setPaused(true);
+                if (totalDuration > 0 && displayTime > 0) {
+                  services.resume.set(rKey, displayTime, totalDuration);
+                }
+              }}
+              onWaiting={() => setBuffering(true)}
+              onPlaying={() => setBuffering(false)}
+              onEnded={() => {
+                setPaused(true);
+                setEnded(true);
+                services.resume.clear(rKey);
+                if (autoplay && nextItem) setUpNextCountdown(5);
+              }}
+              onError={handleError}
+              onClick={(e) => {
+                if (e.detail === 1) togglePlay();
+              }}
+              onDoubleClick={toggleFullscreen}
+              onPointerDown={() => {
+                if (paused) return;
+                preHoldSpeedRef.current = speed;
+                holdTimerRef.current = window.setTimeout(() => {
+                  setHold2x(true);
+                  setSpeed(2);
+                }, 500);
+              }}
+              onPointerUp={() => {
+                if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+                if (hold2x) {
+                  setHold2x(false);
+                  setSpeed(preHoldSpeedRef.current);
+                }
+              }}
+              onTouchEnd={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const touch = e.changedTouches[0];
+                if (!touch) return;
+                const x = touch.clientX - rect.left;
+                const side = x < rect.width / 3 ? "left" : x > (rect.width * 2) / 3 ? "right" : null;
+                const now = Date.now();
+                if (side && lastTapRef.current && now - lastTapRef.current.time < 300 && lastTapRef.current.side === side) {
+                  const count = lastTapRef.current.count + 1;
+                  lastTapRef.current = { time: now, side, count };
+                  const delta = side === "left" ? -10 : 10;
+                  void seekTo(displayTime + delta);
+                  setTouchRipple({ side, seconds: count * 10 });
+                  window.setTimeout(() => setTouchRipple(null), 600);
+                } else {
+                  lastTapRef.current = side ? { time: now, side, count: 1 } : null;
+                  setControlsVisible((v) => !v);
+                }
+              }}
+            />
+          ) : (
+            <div className="ytp-audio-shell">
+              <div className="ytp-audio-art" aria-hidden>
+                {info?.cover ? <img src={info.cover} alt="" /> : "♪"}
+              </div>
+              <div className="ytp-audio-title">{source.name}</div>
+              <audio
+                ref={(el) => { mediaRef.current = el; }}
+                src={effectiveSrc}
+                preload="metadata"
+                data-testid="audio"
+                onLoadedMetadata={handleLoadedMetadata}
+                onTimeUpdate={(e) => setRawTime(e.currentTarget.currentTime)}
+                onPlay={() => { setPaused(false); setEnded(false); }}
+                onPause={() => {
+                  setPaused(true);
+                  if (totalDuration > 0 && displayTime > 0) {
+                    services.resume.set(rKey, displayTime, totalDuration);
+                  }
+                }}
+                onEnded={() => {
+                  setPaused(true);
+                  setEnded(true);
+                  services.resume.clear(rKey);
+                  if (autoplay && nextItem) setUpNextCountdown(5);
+                }}
+                onError={handleError}
+              />
+            </div>
+          )}
+
+          {activeCue && (
+            <div
+              className={`ytp-captions ${controlsVisible ? "with-controls" : ""}`}
+              style={{
+                fontSize: `${(CAPTION_SIZES[captionStyle.sizeIdx] ?? 1) * 18}px`,
+                color: captionStyle.textColor,
+                opacity: OPACITY_PRESETS[captionStyle.textOpacityIdx] ?? 1,
+                backgroundColor: `rgba(0, 0, 0, ${OPACITY_PRESETS[captionStyle.bgOpacityIdx] ?? 0.75})`,
+              }}
+            >
+              {activeCue.text}
+            </div>
+          )}
+
+          {centerFlash && <div className="ytp-center-flash" aria-hidden>{centerFlash}</div>}
+          {hold2x && <div className="ytp-speed-pill">2×</div>}
+          {bubble && <div className="ytp-bubble">{bubble}</div>}
+          {buffering && <div className="ytp-spinner" aria-label="Buffering" />}
+          {touchRipple && (
+            <div className={`ytp-touch-ripple ${touchRipple.side}`}>
+              {touchRipple.side === "left" ? `-${touchRipple.seconds} seconds` : `+${touchRipple.seconds} seconds`}
+            </div>
+          )}
+
+          {resumeToast !== null && (
+            <div className="ytp-resume-toast">
+              <span>Resumed from {formatTime(resumeToast)}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  void seekTo(0);
+                  setResumeToast(null);
+                }}
+              >
+                Start over
+              </button>
+            </div>
+          )}
+
+          {ended && (
+            <div className="ytp-end-card">
+              {upNextCountdown !== null && nextItem ? (
+                <>
+                  <div>Up next: {nextItem.name} ({upNextCountdown}s)</div>
+                  <div className="ytp-end-actions">
+                    <button type="button" className="ytp-secondary-btn" onClick={() => setUpNextCountdown(null)}>
+                      Cancel
+                    </button>
+                    <button type="button" className="ytp-primary-btn" onClick={() => openPlaylistItem(nextItem)}>
+                      Play now
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="ytp-primary-btn"
+                  onClick={() => {
+                    void seekTo(0);
+                    void mediaRef.current?.play();
+                  }}
+                >
+                  Replay
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className={`ytp-controls ${isVideo && !controlsVisible ? "is-hidden" : ""}`}>
+            <div
+              ref={progressRef}
+              className="ytp-progress-wrap"
+              role="slider"
+              tabIndex={0}
+              aria-label="Seek"
+              aria-valuemin={0}
+              aria-valuemax={Math.floor(totalDuration)}
+              aria-valuenow={Math.floor(displayTime)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  void seekTo(displayTime - 5);
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  void seekTo(displayTime + 5);
+                }
+              }}
+              onPointerMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const frac = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                setHoverFrac(frac);
+                if (e.buttons === 1) setScrubFrac(frac);
+              }}
+              onPointerLeave={() => setHoverFrac(null)}
+              onPointerDown={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setScrubFrac(clamp((e.clientX - rect.left) / rect.width, 0, 1));
+              }}
+              onPointerUp={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const frac = clamp((e.clientX - rect.left) / rect.width, 0, 1);
+                setScrubFrac(null);
+                if (totalDuration > 0) void seekTo(frac * totalDuration);
+              }}
+            >
+              <div className="ytp-progress-track">
+                <div className="ytp-progress-buffered" style={{ width: `${bufferedPct}%` }} />
+                {hoverFrac !== null && (
+                  <div className="ytp-progress-hover" style={{ width: `${hoverFrac * 100}%` }} />
+                )}
+                <div className="ytp-progress-played" style={{ width: `${playedPct}%` }} />
+                {totalDuration > 0 &&
+                  info?.chapters.slice(1).map((c) => (
+                    <div
+                      key={c.start}
+                      className="ytp-chapter-gap"
+                      style={{ left: `${(c.start / totalDuration) * 100}%` }}
+                    />
+                  ))}
+              </div>
+              {hoverFrac !== null && totalDuration > 0 && (
+                <div className="ytp-tooltip" style={{ left: `${hoverFrac * 100}%` }}>
+                  {formatTime(hoverFrac * totalDuration)}
+                </div>
+              )}
+            </div>
+
+            <div className="ytp-bar">
+              <div className="ytp-left">
+                <button type="button" className="ytp-btn" aria-label={paused ? "Play" : "Pause"} onClick={togglePlay}>
+                  {paused ? "▶" : "❚❚"}
+                </button>
+                {nextItem && (
+                  <button type="button" className="ytp-btn" aria-label="Next" onClick={() => openPlaylistItem(nextItem)}>
+                    ⏭
+                  </button>
+                )}
+                <div
+                  className="ytp-vol-wrap"
+                  onWheel={(e) => {
+                    e.preventDefault();
+                    applyVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05));
+                  }}
+                >
+                  <button type="button" className="ytp-btn" aria-label={muted ? "Unmute" : "Mute"} onClick={toggleMute}>
+                    {muted || volume === 0 ? "🔇" : "🔊"}
+                  </button>
+                  <input
+                    type="range"
+                    className="ytp-vol-slider"
+                    aria-label="Volume"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      if (muted) setMuted(false);
+                      applyVolume(Number(e.target.value));
+                    }}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="ytp-time"
+                  onClick={() => setShowRemaining((r) => !r)}
+                >
+                  {showRemaining
+                    ? `-${formatTime(Math.max(0, totalDuration - displayTime))} / ${formatTime(totalDuration)}`
+                    : `${formatTime(displayTime)} / ${formatTime(totalDuration)}`}
+                </button>
+                {activeChapter && <span className="ytp-chapter-title">{activeChapter.title}</span>}
+              </div>
+
+              <div className="ytp-right">
+                <button
+                  type="button"
+                  className={`ytp-btn ytp-cc-btn ${captionsOn ? "is-on" : ""}`}
+                  aria-label="Captions"
+                  onClick={() => handleAction({ type: "toggleCaptions" })}
+                >
+                  CC
+                </button>
+                <button
+                  type="button"
+                  className="ytp-btn"
+                  aria-label="Settings"
+                  onClick={() => setMenuPanel((p) => (p === "closed" ? "main" : "closed"))}
+                >
+                  ⚙
+                </button>
+                {isVideo && (
+                  <button type="button" className="ytp-btn" aria-label="Fullscreen" onClick={toggleFullscreen}>
+                    ⛶
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {menuPanel !== "closed" && (
+            <div className="ytp-menu" role="menu">
+              {menuPanel === "main" && (
+                <>
+                  <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("speed")}>
+                    <span>Playback speed</span>
+                    <span>{speed === 1 ? "Normal" : `${speed}×`} ›</span>
+                  </button>
+                  <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("subtitles")}>
+                    <span>Subtitles</span>
+                    <span>{captionsOn ? "On" : "Off"} ›</span>
+                  </button>
+                  <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("subtitleStyle")}>
+                    <span>Subtitle style</span>
+                    <span>›</span>
+                  </button>
+                  {(info?.audioTracks.length ?? 0) > 1 && (
+                    <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("audio")}>
+                      <span>Audio track</span>
+                      <span>›</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ytp-menu-item"
+                    onClick={() => {
+                      const next = !autoplay;
+                      setAutoplay(next);
+                      writeStorage("autoplay", String(next));
+                    }}
+                  >
+                    <span>Autoplay next</span>
+                    <span>{autoplay ? "On" : "Off"}</span>
+                  </button>
+                </>
+              )}
+
+              {menuPanel === "speed" && (
+                <>
+                  <div className="ytp-menu-header">
+                    <button type="button" className="ytp-btn" onClick={() => setMenuPanel("main")}>‹</button>
+                    <span>Playback speed</span>
+                  </div>
+                  {SPEED_PRESETS.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className="ytp-menu-item"
+                      onClick={() => {
+                        setSpeed(p);
+                        setMenuPanel("main");
+                      }}
+                    >
+                      <span>{p === 1 ? "Normal" : `${p}×`}</span>
+                      <span>{speed === p ? "✓" : ""}</span>
+                    </button>
+                  ))}
+                  <div className="ytp-menu-item">
+                    <span>Custom ({speed}×)</span>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={4}
+                      step={0.05}
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                    />
+                  </div>
+                </>
+              )}
+
+              {menuPanel === "subtitles" && (
+                <>
+                  <div className="ytp-menu-header">
+                    <button type="button" className="ytp-btn" onClick={() => setMenuPanel("main")}>‹</button>
+                    <span>Subtitles</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="ytp-menu-item"
+                    onClick={() => {
+                      setCaptionsOn(false);
+                      writeStorage("captions", "false");
+                    }}
+                  >
+                    <span>Off</span>
+                    <span>{!captionsOn ? "✓" : ""}</span>
+                  </button>
+                  {subTracks.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="ytp-menu-item"
+                      onClick={async () => {
+                        const loaded = await services.loadSubtitle(source, t.id);
+                        setCues(loaded);
+                        setActiveSubId(t.id);
+                        setCaptionsOn(true);
+                        writeStorage("captions", "true");
+                      }}
+                    >
+                      <span>{t.label}</span>
+                      <span>{captionsOn && activeSubId === t.id ? "✓" : ""}</span>
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className="ytp-menu-item"
+                    onClick={async () => {
+                      const picked = await services.pickSubtitle();
+                      if (!picked) return;
+                      const id = `picked-${Date.now()}`;
+                      setSubTracks((prev) => [...prev, { id, label: picked.label, kind: "picked" }]);
+                      setCues(picked.cues);
+                      setActiveSubId(id);
+                      setCaptionsOn(true);
+                      writeStorage("captions", "true");
+                    }}
+                  >
+                    <span>Load subtitle file…</span>
+                  </button>
+                </>
+              )}
+
+              {menuPanel === "subtitleStyle" && (
+                <>
+                  <div className="ytp-menu-header">
+                    <button type="button" className="ytp-btn" onClick={() => setMenuPanel("main")}>‹</button>
+                    <span>Subtitle style</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="ytp-menu-item"
+                    onClick={() => handleAction({ type: "captionSize", delta: 1 })}
+                  >
+                    <span>Size</span>
+                    <span>{Math.round((CAPTION_SIZES[captionStyle.sizeIdx] ?? 1) * 100)}%</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ytp-menu-item"
+                    onClick={() => handleAction({ type: "cycleCaptionBgOpacity" })}
+                  >
+                    <span>Background opacity</span>
+                    <span>{Math.round((OPACITY_PRESETS[captionStyle.bgOpacityIdx] ?? 0.75) * 100)}%</span>
+                  </button>
+                </>
+              )}
+
+              {menuPanel === "audio" && (
+                <>
+                  <div className="ytp-menu-header">
+                    <button type="button" className="ytp-btn" onClick={() => setMenuPanel("main")}>‹</button>
+                    <span>Audio track</span>
+                  </div>
+                  {info?.audioTracks.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="ytp-menu-item"
+                      onClick={async () => {
+                        setActiveAudioTrack(t.id);
+                        if (services.stream) {
+                          const s = await services.stream(source, { start: displayTime, audioTrack: t.id });
+                          if (s) setStreamInfo(s);
+                        }
+                        setMenuPanel("main");
+                      }}
+                    >
+                      <span>{t.label}</span>
+                      <span>{activeAudioTrack === t.id ? "✓" : ""}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          )}
+
+          {contextMenu && (
+            <div
+              className="ytp-context-menu"
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button type="button" className="ytp-menu-item" onClick={() => { setLoop((l) => !l); setContextMenu(null); }}>
+                <span>Loop</span>
+                <span>{loop ? "✓" : ""}</span>
+              </button>
+              <button
+                type="button"
+                className="ytp-menu-item"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(formatTime(displayTime));
+                  setContextMenu(null);
+                }}
+              >
+                <span>Copy video time ({formatTime(displayTime)})</span>
+              </button>
+              <button type="button" className="ytp-menu-item" onClick={() => { setShowStats(true); setContextMenu(null); }}>
+                <span>Stats</span>
+              </button>
+              <button type="button" className="ytp-menu-item" onClick={() => { openPlaylistItem(source); setContextMenu(null); }}>
+                <span>Show in folder</span>
+              </button>
+            </div>
+          )}
+
+          {showStats && (
+            <div className="ytp-modal-backdrop" onClick={() => setShowStats(false)}>
+              <div className="ytp-modal" onClick={(e) => e.stopPropagation()}>
+                <h3>Media stats</h3>
+                <p>Playback mode: {streamInfo ? streamInfo.mode : "direct"}</p>
+                <p>Path: {source.path ?? source.name}</p>
+                {Object.entries(info?.stats ?? {}).map(([k, v]) => (
+                  <p key={k}>{k}: {v}</p>
+                ))}
+                <button type="button" className="ytp-primary-btn" onClick={() => setShowStats(false)}>Close</button>
+              </div>
+            </div>
+          )}
+
+          {showShortcuts && (
+            <div className="ytp-modal-backdrop" onClick={() => setShowShortcuts(false)}>
+              <div className="ytp-modal" onClick={(e) => e.stopPropagation()}>
+                <h3>Keyboard shortcuts</h3>
+                <p>Space / K: Play / Pause · J / L: ±10s · ← / →: ±5s · ↑ / ↓: Volume · M: Mute · F: Fullscreen · C: Captions · 0–9: Seek % · &lt; / &gt;: Speed · ? : Close</p>
+                <button type="button" className="ytp-primary-btn" onClick={() => setShowShortcuts(false)}>Close</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

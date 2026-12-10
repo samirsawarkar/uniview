@@ -1,0 +1,308 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import MediaViewer from "../../src/viewers/MediaViewer";
+import type { Detection, FileSource } from "../../src/core/types";
+import type { MediaServices } from "../../src/viewers/media/services";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeSource(name = "demo.mp4", size = 1024): FileSource {
+  return {
+    id: name,
+    name,
+    size,
+    path: `/videos/${name}`,
+    url: async () => `blob:${name}`,
+    readAll: async () => new ArrayBuffer(0),
+    readRange: async () => new ArrayBuffer(0),
+    release: () => {},
+  };
+}
+
+const videoDetection: Detection = {
+  kind: "video",
+  ext: "mp4",
+  label: "MP4 video",
+  by: "extension",
+};
+
+function stubMediaElement(el: HTMLMediaElement, initialDuration = 100) {
+  let _paused = true;
+  let _currentTime = 0;
+  let _duration = initialDuration;
+  let _volume = 1;
+  let _muted = false;
+  let _playbackRate = 1;
+
+  Object.defineProperty(el, "paused", { get: () => _paused, configurable: true });
+  Object.defineProperty(el, "duration", {
+    get: () => _duration,
+    set: (v) => { _duration = v; },
+    configurable: true,
+  });
+  Object.defineProperty(el, "currentTime", {
+    get: () => _currentTime,
+    set: (v) => { _currentTime = v; },
+    configurable: true,
+  });
+  Object.defineProperty(el, "volume", {
+    get: () => _volume,
+    set: (v) => { _volume = v; },
+    configurable: true,
+  });
+  Object.defineProperty(el, "muted", {
+    get: () => _muted,
+    set: (v) => { _muted = v; },
+    configurable: true,
+  });
+  Object.defineProperty(el, "playbackRate", {
+    get: () => _playbackRate,
+    set: (v) => { _playbackRate = v; },
+    configurable: true,
+  });
+  Object.defineProperty(el, "videoWidth", { get: () => 1920, configurable: true });
+  Object.defineProperty(el, "videoHeight", { get: () => 1080, configurable: true });
+  Object.defineProperty(el, "buffered", {
+    get: () => ({
+      length: 1,
+      start: () => 0,
+      end: () => _currentTime + 20,
+    }),
+    configurable: true,
+  });
+
+  el.play = vi.fn(async () => {
+    _paused = false;
+    el.dispatchEvent(new Event("play"));
+  });
+  el.pause = vi.fn(() => {
+    _paused = true;
+    el.dispatchEvent(new Event("pause"));
+  });
+}
+
+function makeFakeServices(overrides: Partial<MediaServices> = {}): MediaServices {
+  const resumeStore = new Map<string, number>();
+  return {
+    info: async () => ({ chapters: [], audioTracks: [], stats: {} }),
+    subtitles: async () => [],
+    loadSubtitle: async () => [],
+    pickSubtitle: async () => null,
+    playlist: async (s) => [s],
+    resume: {
+      get: (k) => resumeStore.get(k) ?? null,
+      set: (k, t) => { resumeStore.set(k, t); },
+      clear: (k) => { resumeStore.delete(k); },
+    },
+    ...overrides,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function renderPlayer(props: Partial<React.ComponentProps<typeof MediaViewer>> = {}) {
+  await act(async () => {
+    root.render(
+      <MediaViewer
+        source={props.source ?? makeSource()}
+        detection={props.detection ?? videoDetection}
+        onReady={props.onReady ?? vi.fn()}
+        onOpen={props.onOpen ?? vi.fn()}
+        active={props.active ?? true}
+        services={props.services ?? makeFakeServices()}
+      />,
+    );
+  });
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function keyDown(key: string, opts: KeyboardEventInit = {}) {
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...opts }));
+  });
+}
+
+describe("MediaViewer player-ui", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    vi.useRealTimers();
+  });
+
+  it("toggles play/pause with K and seeks with J/L and digits, clamping to [0, duration]", async () => {
+    await renderPlayer();
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    keyDown("k", { code: "KeyK" });
+    expect(video.play).toHaveBeenCalledTimes(1);
+
+    keyDown("k", { code: "KeyK" });
+    expect(video.pause).toHaveBeenCalledTimes(1);
+
+    keyDown("l", { code: "KeyL" });
+    expect(video.currentTime).toBe(10);
+
+    keyDown("j", { code: "KeyJ" });
+    expect(video.currentTime).toBe(0);
+
+    keyDown("j", { code: "KeyJ" });
+    expect(video.currentTime).toBe(0);
+
+    keyDown("5", { code: "Digit5" });
+    expect(video.currentTime).toBe(50);
+
+    for (let i = 0; i < 6; i++) keyDown("l", { code: "KeyL" });
+    expect(video.currentTime).toBe(100);
+  });
+
+  it("wraps speed presets at ends and clamps/persists volume", async () => {
+    await renderPlayer();
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    keyDown("ArrowUp", { code: "ArrowUp" });
+    expect(video.volume).toBe(1);
+
+    keyDown("ArrowDown", { code: "ArrowDown" });
+    expect(video.volume).toBeCloseTo(0.95, 2);
+    expect(localStorage.getItem("uniview.player.volume")).toBe("0.95");
+
+    keyDown("<", { code: "Comma", shiftKey: true });
+    expect(video.playbackRate).toBe(0.75);
+    keyDown("<", { code: "Comma", shiftKey: true });
+    expect(video.playbackRate).toBe(0.5);
+    keyDown("<", { code: "Comma", shiftKey: true });
+    expect(video.playbackRate).toBe(0.25);
+    keyDown("<", { code: "Comma", shiftKey: true });
+    expect(video.playbackRate).toBe(2);
+  });
+
+  it("displays caption cue at the right time", async () => {
+    localStorage.setItem("uniview.player.captions", "true");
+    const services = makeFakeServices({
+      subtitles: async () => [{ id: "en", label: "English", kind: "sidecar" }],
+      loadSubtitle: async () => [{ start: 5, end: 10, text: "Hello world" }],
+    });
+
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    act(() => {
+      video.currentTime = 6;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(container.textContent).toContain("Hello world");
+
+    act(() => {
+      video.currentTime = 12;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(container.textContent).not.toContain("Hello world");
+  });
+
+  it("shows resume toast and restarts on Start over", async () => {
+    const services = makeFakeServices();
+    services.resume.set("/videos/demo.mp4|1024", 125, 300);
+
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 300);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    expect(video.currentTime).toBe(125);
+    expect(container.textContent).toContain("Resumed from 2:05");
+
+    const btn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Start over"),
+    );
+    expect(btn).toBeTruthy();
+    act(() => { btn?.click(); });
+    expect(video.currentTime).toBe(0);
+  });
+
+  it("falls back to stream on MediaError and re-requests stream on far seek", async () => {
+    const streamMock = vi.fn(async (_s, opts: { start: number }) => ({
+      url: `http://stream.local/${opts.start}`,
+      startOffset: opts.start,
+      duration: 200,
+      mode: "transcode" as const,
+    }));
+    const services = makeFakeServices({ stream: streamMock });
+
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 200);
+
+    Object.defineProperty(video, "error", { get: () => ({ code: 4 }), configurable: true });
+    await act(async () => {
+      video.dispatchEvent(new Event("error"));
+      await Promise.resolve();
+    });
+
+    expect(streamMock).toHaveBeenCalledWith(expect.anything(), { start: 0, audioTrack: undefined });
+    expect(video.getAttribute("src")).toBe("http://stream.local/0");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "6", code: "Digit6", bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(streamMock).toHaveBeenCalledWith(expect.anything(), { start: 120, audioTrack: undefined });
+  });
+
+  it("shows autoplay-next countdown at end and cancels it", async () => {
+    vi.useFakeTimers();
+    const s1 = makeSource("ep1.mp4", 100);
+    const s2 = makeSource("ep2.mp4", 200);
+    localStorage.setItem("uniview.player.autoplay", "true");
+
+    const services = makeFakeServices({
+      playlist: async () => [s1, s2],
+    });
+
+    await renderPlayer({ source: s1, services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 60);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    act(() => { video.dispatchEvent(new Event("ended")); });
+    expect(container.textContent).toContain("Up next: ep2.mp4");
+
+    const cancelBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Cancel"),
+    );
+    expect(cancelBtn).toBeTruthy();
+    act(() => { cancelBtn?.click(); });
+    expect(container.textContent).not.toContain("Up next: ep2.mp4");
+  });
+
+  it("ignores shortcuts when active={false}", async () => {
+    await renderPlayer({ active: false });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    keyDown("k", { code: "KeyK" });
+    expect(video.play).not.toHaveBeenCalled();
+  });
+});
