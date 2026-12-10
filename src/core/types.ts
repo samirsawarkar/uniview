@@ -23,6 +23,8 @@ export interface FileSource {
   release(): void;
   /** A fresh source for the same file with its current size; absent when the shell cannot reopen it. */
   reopen?(): Promise<FileSource>;
+  /** Opaque id the desktop shell's own session record knows this file by; absent for anything not restorable. */
+  restoreId?: string;
 }
 
 export interface MediaBridgeInfo {
@@ -72,6 +74,8 @@ export interface ShellBridge {
   kind: "web" | "electron" | "capacitor";
   pickFiles(): Promise<FileSource[]>;
   openPath?(path: string): Promise<FileSource>;
+  /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
+  restoreSession?(id: string): Promise<FileSource>;
   onExternalOpen(cb: (files: FileSource[]) => void): () => void;
   onExternalOpenError?(cb: (message: string) => void): () => void;
   revealInFolder?(source: FileSource): void;

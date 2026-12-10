@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/ui/App";
@@ -13,13 +13,17 @@ let externalOpenCb: ((files: any[]) => void) | null = null;
 const filesByPath: Record<string, { name: string; size: number }> = {};
 let sourceSeq = 0;
 
-function makeSource(name: string, path?: string, size = 2048) {
+const restorable: Record<string, { name: string; path: string }> = {};
+const rid = (n: number) => n.toString(16).padStart(32, "0");
+
+function makeSource(name: string, path?: string, size = 2048, restoreId?: string) {
   sourceSeq += 1;
   return {
     id: `src-${sourceSeq}`,
     name,
     path,
     size,
+    restoreId,
     readAll: vi.fn(async () => new ArrayBuffer(0)),
     readRange: vi.fn(async () => new ArrayBuffer(0)),
     url: vi.fn(async () => `blob:${name}`),
@@ -34,6 +38,11 @@ const mockBridge = {
     const f = filesByPath[path];
     if (!f) throw new Error("File not found");
     return makeSource(f.name, path, f.size);
+  }),
+  restoreSession: vi.fn(async (id: string) => {
+    const f = restorable[id];
+    if (!f) throw new Error("Not part of a saved session");
+    return makeSource(f.name, f.path, 10, id);
   }),
   onExternalOpen: vi.fn((cb: (files: any[]) => void) => {
     externalOpenCb = cb;
@@ -334,6 +343,87 @@ describe("TabStrip", () => {
     expect(container.querySelector('[aria-label="Scroll tabs left"]')).toBeTruthy();
   });
 
+  function Harness({ initial }: { initial: StripTab[] }) {
+    const [list, setList] = useState(initial);
+    const [active, setActive] = useState(initial[0]!.id);
+    const close = (id: string) => {
+      const next = list.filter((t) => t.id !== id);
+      setList(next);
+      if (id === active) setActive(next[0]?.id ?? "");
+    };
+    return (
+      <TabStrip
+        tabs={list}
+        activeId={active}
+        onActivate={setActive}
+        onClose={close}
+        onCloseOthers={(id) => setList(list.filter((t) => t.id === id))}
+        onCloseRight={calls.closeRight}
+        onDuplicate={calls.duplicate}
+        onCopyPath={calls.copyPath}
+        onReveal={calls.reveal}
+        onReorder={calls.reorder}
+        onNew={calls.newTab}
+        onOpen={calls.open}
+      />
+    );
+  }
+
+  async function renderHarness() {
+    root = createRoot(container);
+    await act(async () => root!.render(<Harness initial={tabs} />));
+  }
+  const tabEl = (label: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find((t) => t.textContent?.includes(label))!;
+  const key = (el: HTMLElement, k: string) =>
+    act(async () => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    });
+
+  it("after Delete, focus moves to the tab that takes its place, or the previous one at the end", async () => {
+    await renderHarness();
+    tabEl("b.txt").focus();
+    await key(tabEl("b.txt"), "Delete");
+    expect(document.activeElement).toBe(tabEl("c.txt"));
+
+    await key(tabEl("c.txt"), "Delete");
+    expect(document.activeElement).toBe(tabEl("a.txt"));
+  });
+
+  it("context-menu actions return focus to the tab strip", async () => {
+    await renderHarness();
+    const openMenu = async (el: HTMLElement) =>
+      act(async () => {
+        el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      });
+    const click = async (label: string) => {
+      const btn = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((b) => b.textContent === label)!;
+      await act(async () => btn.click());
+    };
+
+    await openMenu(tabEl("b.txt"));
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+    await click("Copy path");
+    expect(document.activeElement).toBe(tabEl("a.txt"));
+
+    await openMenu(tabEl("a.txt"));
+    await click("Close others");
+    expect(container.querySelectorAll('[role="tab"]').length).toBe(1);
+    expect(document.activeElement).toBe(tabEl("a.txt"));
+  });
+
+  it("Escape closes the context menu and returns focus to its tab", async () => {
+    await renderHarness();
+    await act(async () => {
+      tabEl("c.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const item = container.querySelector<HTMLElement>('[role="menuitem"]')!;
+    expect(document.activeElement).toBe(item);
+    await key(item, "Escape");
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(tabEl("c.txt"));
+  });
+
   it("reorders on drop using the insertion gap", async () => {
     await renderStrip();
     const els = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
@@ -368,6 +458,7 @@ describe("App shell", () => {
     delete (window as any).uniview;
     externalOpenCb = null;
     for (const key of Object.keys(filesByPath)) delete filesByPath[key];
+    for (const key of Object.keys(restorable)) delete restorable[key];
     container = document.createElement("div");
     document.body.appendChild(container);
     vi.clearAllMocks();
@@ -399,31 +490,99 @@ describe("App shell", () => {
     });
   }
 
-  it("restores saved tabs, restores the active tab, and notes files that are gone", async () => {
-    filesByPath["C:\\docs\\a.txt"] = { name: "a.txt", size: 10 };
-    filesByPath["C:\\docs\\b.txt"] = { name: "b.txt", size: 20 };
-    localStorage.setItem(
-      "uniview.session.v1",
-      JSON.stringify({ tabs: ["C:\\docs\\a.txt", "C:\\docs\\gone.txt", "C:\\docs\\b.txt"], active: 2 })
-    );
-    await renderApp();
-    await act(async () => {
+  const flush = () =>
+    act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
+  const titles = () =>
+    Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).map((t) => t.querySelector(".tab-title")?.textContent);
 
-    const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
-    expect(tabs.map((t) => t.querySelector(".tab-title")?.textContent)).toEqual(["a.txt", "b.txt"]);
-    expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("1 file could not be reopened");
+  it("restores by opaque id only, never by a path from renderer storage", async () => {
+    filesByPath["C:\\secret.txt"] = { name: "secret.txt", size: 1 };
+    localStorage.setItem("uniview.session.v1", JSON.stringify({ tabs: ["C:\\secret.txt"], active: 0 }));
+    await renderApp();
+    await flush();
+    expect(mockBridge.openPath).not.toHaveBeenCalled();
+    expect(mockBridge.restoreSession).not.toHaveBeenCalled();
+    expect(titles()).toEqual(["New tab"]);
   });
 
-  it("saves open file tabs and the active index to the session", async () => {
+  it("restores 10 tabs lazily: only the active one loads and mounts a viewer", async () => {
+    const saved = Array.from({ length: 10 }, (_, i) => {
+      restorable[rid(i + 1)] = { name: `f${i}.zip`, path: `C:\\z\\f${i}.zip` };
+      return { id: rid(i + 1), name: `f${i}.zip` };
+    });
+    localStorage.setItem("uniview.session.v2", JSON.stringify({ tabs: saved, active: 3 }));
     await renderApp();
-    await openFiles(makeSource("a.txt", "C:\\docs\\a.txt"), makeSource("b.txt", "C:\\docs\\b.txt"));
+    await flush();
 
-    const saved = JSON.parse(localStorage.getItem("uniview.session.v1")!);
-    expect(saved.tabs).toEqual(["C:\\docs\\a.txt", "C:\\docs\\b.txt"]);
+    expect(titles()).toEqual(saved.map((s) => s.name));
+    expect(mockBridge.restoreSession).toHaveBeenCalledTimes(1);
+    expect(mockBridge.restoreSession).toHaveBeenCalledWith(rid(4));
+    expect(container.querySelectorAll('[data-testid="tab-view"]').length).toBe(1);
+    const tabs = () => Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+    expect(tabs()[3]!.getAttribute("aria-selected")).toBe("true");
+
+    // Another tab loads on first activation, and not again after that.
+    await act(async () => tabs()[7]!.click());
+    await flush();
+    expect(mockBridge.restoreSession).toHaveBeenCalledTimes(2);
+    expect(mockBridge.restoreSession).toHaveBeenLastCalledWith(rid(8));
+    expect(container.querySelectorAll('[data-testid="tab-view"]').length).toBe(2);
+    await act(async () => tabs()[3]!.click());
+    await act(async () => tabs()[7]!.click());
+    await flush();
+    expect(mockBridge.restoreSession).toHaveBeenCalledTimes(2);
+
+    // The session keeps unloaded tabs and stores ids, never paths.
+    const stored = localStorage.getItem("uniview.session.v2")!;
+    expect(JSON.parse(stored).tabs.map((t: { id: string }) => t.id)).toEqual(saved.map((s) => s.id));
+    expect(stored).not.toContain("C:");
+  });
+
+  it("drops a restored tab whose file is gone when it is activated, with a note", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({ tabs: [{ id: rid(1), name: "a.txt" }, { id: rid(2), name: "gone.txt" }], active: 1 })
+    );
+    await renderApp();
+    await flush();
+    await flush();
+    expect(titles()).toEqual(["a.txt"]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("gone.txt could not be reopened");
+    expect(container.querySelectorAll('[data-testid="tab-view"]').length).toBe(1);
+  });
+
+  it("saves restorable tabs by id and the active index; files without an id are not saved", async () => {
+    await renderApp();
+    await openFiles(
+      makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1)),
+      makeSource("agent.txt", "C:\\docs\\agent.txt"),
+      makeSource("b.txt", "C:\\docs\\b.txt", 10, rid(2))
+    );
+
+    const saved = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(saved.tabs).toEqual([{ id: rid(1), name: "a.txt" }, { id: rid(2), name: "b.txt" }]);
     expect(saved.active).toBe(1);
+  });
+
+  it("keeps an old pinned recent on Home ahead of 20 newer ones and caps the rest at 12", async () => {
+    const now = Date.now();
+    const recents = Array.from({ length: 20 }, (_, i) => ({
+      name: `new${i}.txt`,
+      path: `C:\\n\\new${i}.txt`,
+      size: 1,
+      openedAt: now - i * 1000,
+    }));
+    recents.push({ name: "old.pdf", path: "C:\\o\\old.pdf", size: 1, openedAt: now - 90 * 86_400_000 });
+    localStorage.setItem("uniview.recents.v1", JSON.stringify(recents));
+    savePinned([recentPinKey({ name: "old.pdf", path: "C:\\o\\old.pdf" })]);
+    await renderApp();
+
+    const names = Array.from(container.querySelectorAll(".recent-tile .recent-name")).map((n) => n.textContent);
+    expect(names[0]).toBe("old.pdf");
+    expect(names.slice(1)).toEqual(recents.slice(0, 12).map((r) => r.name));
   });
 
   it("reopens the last closed tab with Ctrl+Shift+T and keeps a stack", async () => {

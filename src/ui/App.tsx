@@ -11,7 +11,7 @@ import { TabStrip, type StripTab } from "./tabs/TabStrip";
 import { moveTab } from "./tabs/tab-order";
 import { dayBucket, relativeTime } from "./tabs/relative-time";
 import { loadPinned, recentPinKey, savePinned } from "./tabs/pinned";
-import { loadSession, saveSession } from "./session";
+import { loadSession, saveSession, type SavedTab } from "./session";
 import "./app-shell.css";
 import { SharingPanel } from "./remote/SharingPanel";
 import { AgentsPanel } from "./AgentsPanel";
@@ -40,6 +40,8 @@ interface Tab {
   agentReview?: any;
   agentSupplied?: boolean;
   sessionId?: string;
+  /** A tab restored from the last session that has not been loaded yet; it loads when first activated. */
+  restore?: SavedTab;
 }
 
 /** Ctrl+Shift+T keeps the 10 most recently closed tabs. */
@@ -123,7 +125,7 @@ export function App() {
     if (created.length > 0) {
       const idx = next.findIndex((t) => t.id === activeId);
       // Opening from the home tab replaces it, like typing a URL into Chrome's new tab page.
-      if (replaceHome && idx >= 0 && next[idx]!.source === null) next.splice(idx, 1, ...created);
+      if (replaceHome && idx >= 0 && next[idx]!.source === null && !next[idx]!.restore) next.splice(idx, 1, ...created);
       else next.splice(idx + 1, 0, ...created);
       focusedId = created[created.length - 1]!.id;
     }
@@ -202,7 +204,8 @@ export function App() {
   const rememberClosed = useCallback((tab: Tab) => {
     let entry: ClosedEntry | null = null;
     if (tab.page) entry = { kind: "page", page: tab.page };
-    else if (tab.source && !tab.source.remote && tab.source.path) entry = { kind: "path", path: tab.source.path };
+    // Agent-scoped files reopen through their scope, never as a user path grant.
+    else if (tab.source && !tab.source.remote && !tab.scopeId && tab.source.path) entry = { kind: "path", path: tab.source.path };
     else if (tab.source?.reopen) entry = { kind: "reopen", reopen: tab.source.reopen, name: tab.source.name };
     if (!entry) return;
     closedTabs.current = [entry, ...closedTabs.current].slice(0, 10);
@@ -360,51 +363,60 @@ export function App() {
     (window as any).__univiewReloadActiveTab = reloadActiveTab;
   }, [reloadActiveTab]);
 
-  // Reopen the last session's file tabs on launch. Files that no longer exist are dropped with one quiet note.
+  // Restore the last session's tabs on launch as unloaded entries; the main process re-grants a file
+  // (by its opaque restore id) only when its tab is first shown, so launch never reads every file at once.
   useEffect(() => {
     if (restoreStarted.current) return;
     restoreStarted.current = true;
-    void (async () => {
-      const saved = loadSession();
-      if (!saved || !bridge.openPath) {
-        setSessionRestored(true);
-        return;
-      }
-      const results = await Promise.all(
-        saved.tabs.map(async (path, index) => {
-          try {
-            return { index, source: await bridge.openPath!(path) };
-          } catch {
-            return null;
-          }
-        })
-      );
-      const reopened = results.filter((r): r is { index: number; source: FileSource } => r !== null);
-      const missing = results.length - reopened.length;
-      if (reopened.length) {
-        // If a file opened while restoring (file association, drop), keep the person on it.
-        const alreadyOpen = tabsRef.current.find((t) => t.source || t.page);
-        openFiles(reopened.map((r) => r.source));
-        const wanted = reopened.find((r) => r.index === saved.active) ?? reopened[reopened.length - 1]!;
-        setActiveId(alreadyOpen ? alreadyOpen.id : wanted.source.id);
-      }
-      if (missing) setNotice(`${missing} file${missing === 1 ? "" : "s"} could not be reopened`);
-      setSessionRestored(true);
-    })();
-  }, [bridge, openFiles]);
+    const saved = bridge.restoreSession ? loadSession() : null;
+    if (saved) {
+      const restored: Tab[] = saved.tabs.map((s) => ({ id: `restore-${Math.random().toString(36).slice(2)}`, source: null, restore: s }));
+      setTabs(restored);
+      setActiveId(restored[saved.active]!.id);
+    }
+    setSessionRestored(true);
+  }, [bridge]);
 
-  // Persist open file tabs (and which one is active). Pages and agent tabs are not restorable.
+  const restoring = useRef(new Set<string>());
+  useEffect(() => {
+    const tab = tabs.find((t) => t.id === activeId);
+    const pending = tab?.restore;
+    if (!pending || !bridge.restoreSession || restoring.current.has(activeId)) return;
+    const tabId = activeId;
+    restoring.current.add(tabId);
+    bridge.restoreSession(pending.id).then(
+      (source) => {
+        restoring.current.delete(tabId);
+        if (!tabsRef.current.some((t) => t.id === tabId)) return source.release();
+        setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, source, restore: undefined } : t)));
+      },
+      () => {
+        restoring.current.delete(tabId);
+        setNotice(`${pending.name} could not be reopened`);
+        const prev = tabsRef.current;
+        const i = prev.findIndex((t) => t.id === tabId);
+        if (i < 0) return;
+        const next = prev.filter((t) => t.id !== tabId);
+        if (!next.length) next.push(homeTab());
+        setTabs(next);
+        setActiveId((cur) => (cur === tabId ? next[Math.min(i, next.length - 1)]!.id : cur));
+      }
+    );
+  }, [tabs, activeId, bridge]);
+
+  // Persist restorable tabs (by restore id, never by path) and which one is active. Pages, remote and agent tabs are not restorable.
   useEffect(() => {
     if (!sessionRestored) return;
-    const paths: string[] = [];
+    const saved: SavedTab[] = [];
     let activeIndex = -1;
     for (const tab of tabs) {
-      if (tab.source?.path && !tab.source.remote) {
-        if (tab.id === activeId) activeIndex = paths.length;
-        paths.push(tab.source.path);
-      }
+      const s = tab.source;
+      const entry = tab.restore ?? (s?.restoreId && !s.remote && !tab.scopeId ? { id: s.restoreId, name: s.name } : null);
+      if (!entry) continue;
+      if (tab.id === activeId) activeIndex = saved.length;
+      saved.push(entry);
     }
-    saveSession(paths, activeIndex >= 0 ? activeIndex : 0);
+    saveSession(saved, Math.max(0, activeIndex));
   }, [tabs, activeId, sessionRestored]);
 
   // Files from the OS: file associations, second instance, share/VIEW intents.
@@ -716,7 +728,7 @@ export function App() {
   }, [bridge, openFiles]);
 
   useEffect(() => {
-    const t = active.source ? active.source.name : pageTitle(active, hosts);
+    const t = active.source?.name ?? active.restore?.name ?? pageTitle(active, hosts);
     document.title = `${t} – UniView`;
   }, [active, hosts]);
 
@@ -737,7 +749,7 @@ export function App() {
     () =>
       tabs.map((t) => ({
         id: t.id,
-        label: t.source?.name ?? pageTitle(t, hosts),
+        label: t.source?.name ?? t.restore?.name ?? pageTitle(t, hosts),
         path: t.source?.path,
         size: t.source?.size,
         icon: t.source ? (
@@ -759,7 +771,7 @@ export function App() {
 
   const duplicateTab = useCallback((id: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);
-    if (tab?.source && !tab.source.remote && tab.source.path) void openPath(tab.source.path);
+    if (tab?.source && !tab.source.remote && !tab.scopeId && tab.source.path) void openPath(tab.source.path);
   }, [openPath]);
 
   const revealTab = (id: string) => {
@@ -831,6 +843,8 @@ export function App() {
                 }}
                 active={t.id === activeId}
               />
+            ) : t.restore ? (
+              <p className="tab-restoring muted" aria-live="polite">Reopening {t.restore.name}…</p>
             ) : t.page?.kind === "sharing" && bridge.share ? (
               <SharingPanel share={bridge.share} />
             ) : t.page?.kind === "agents" ? (
@@ -1081,12 +1095,14 @@ function Home({
   const [pinned, setPinned] = useState<string[]>(() => loadPinned());
 
   const q = recentQuery.trim().toLowerCase();
-  const visibleRecents = recents
-    .filter((r) => !q || r.name.toLowerCase().includes(q) || (r.path ?? "").toLowerCase().includes(q))
-    .slice(0, 12);
+  const matchingRecents = recents.filter(
+    (r) => !q || r.name.toLowerCase().includes(q) || (r.path ?? "").toLowerCase().includes(q)
+  );
   const isPinned = (r: Recent) => pinned.includes(recentPinKey(r));
-  const pinnedRecents = visibleRecents.filter(isPinned);
-  const otherRecents = visibleRecents.filter((r) => !isPinned(r));
+  // Pinned always show, however old; the 12-item limit applies only to the unpinned rest.
+  const pinnedRecents = matchingRecents.filter(isPinned);
+  const otherRecents = matchingRecents.filter((r) => !isPinned(r)).slice(0, 12);
+  const visibleCount = pinnedRecents.length + otherRecents.length;
   const recentGroups = (["today", "yesterday", "earlier"] as const)
     .map((key) => ({
       key,
@@ -1407,7 +1423,7 @@ function Home({
               <ul className="recent-grid">{group.items.map(renderRecent)}</ul>
             </div>
           ))}
-          {q && visibleRecents.length === 0 && (
+          {q && visibleCount === 0 && (
             <p className="muted small">No recent files match “{recentQuery}”.</p>
           )}
         </section>

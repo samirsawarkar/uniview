@@ -226,3 +226,10 @@
 .recent-tile.missing .recent-tile-open {
   opacity: 0.55;
 }
+
+/* A restored tab waiting for its first activation to load. */
+.tab-restoring {
+  margin: 48px auto;
+  text-align: center;
+  font-size: 13px;
+}

@@ -2,7 +2,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, nativeImage } from "electron";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -17,6 +17,7 @@ import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone } from "./l
 import { createAgentConnect } from "./lib/agent-connect.mjs";
 import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
 import { createMediaFiles } from "./lib/media-files.mjs";
+import { createSessionStore } from "./lib/session-store.mjs";
 
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,7 @@ const readyWindows = new Set();
 let appAgents = null;
 let mediaCtrl = null;
 let fileIconHandler = null;
+let fileOpen = null;
 
 if (!process.env.VITEST) {
   protocol.registerSchemesAsPrivileged([
@@ -104,17 +106,62 @@ if (!process.env.VITEST) {
   }
 }
 
-async function grantFile(path) {
+async function grantFile(path, store = grants) {
   const s = await stat(path);
   if (!s.isFile()) throw new Error(`${path} is not a file`);
-  return { token: grants.grant(path, s.size), name: basename(path), path, size: s.size };
+  return { token: store.grant(path, s.size), name: basename(path), path, size: s.size };
+}
+
+/**
+ * Opening files the person chose (dialog, open-path for drop/recents/omnibox, restore by session id).
+ * Every user open is recorded in the main-owned session store; files an agent holds are never recorded,
+ * and restore only re-grants ids from that record, so renderer storage cannot widen access.
+ */
+export function createFileOpenHandlers({
+  grants: store,
+  sessions,
+  isAgentPath = async () => false,
+  dialog: dlg,
+  BrowserWindow: BW,
+  home = () => os.homedir(),
+  fromApp: checkApp = fromApp,
+}) {
+  async function userOpened(path) {
+    const file = await grantFile(path, store);
+    if (sessions && !(await isAgentPath(path))) {
+      try {
+        file.restoreId = await sessions.record(path);
+      } catch {}
+    }
+    return file;
+  }
+  return {
+    userOpened,
+    handlers: {
+      "uniview:pick": guard(async (event) => {
+        const parent = BW.fromWebContents(event.sender);
+        const res = await dlg.showOpenDialog(parent, { properties: ["openFile", "multiSelections"], title: "Open files" });
+        if (res.canceled) return [];
+        return Promise.all(res.filePaths.map(userOpened));
+      }, checkApp),
+      "uniview:open-path": guard(async (_e, path) => {
+        if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
+        return userOpened(path.startsWith("~") ? join(home(), path.slice(1)) : path);
+      }, checkApp),
+      "uniview:session-restore": guard(async (_e, id) => {
+        const path = sessions ? await sessions.resolve(id) : undefined;
+        if (!path) throw new Error("Not part of a saved session");
+        return { ...(await grantFile(path, store)), restoreId: id };
+      }, checkApp),
+    },
+  };
 }
 
 async function openPaths(paths) {
   const files = [];
   for (const p of paths) {
     try {
-      files.push(await grantFile(p));
+      files.push(await ensureFileOpen().userOpened(p));
     } catch (err) {
       console.warn("Cannot open", p, err?.message);
     }
@@ -627,18 +674,24 @@ export function createFileIconHandler({
   }, checkApp);
 }
 
+function ensureFileOpen() {
+  fileOpen ??= createFileOpenHandlers({
+    grants,
+    sessions: createSessionStore({ file: join(app.getPath("userData"), "session.json") }),
+    isAgentPath: async (p) => {
+      const real = await realpath(p).catch(() => p);
+      return Boolean(appAgents?.grants?.hasPath?.(real));
+    },
+    dialog,
+    BrowserWindow,
+    home: () => app.getPath("home"),
+    fromApp,
+  });
+  return fileOpen;
+}
+
 function registerIpc() {
-  ipcMain.handle("uniview:pick", guard(async (event) => {
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    const res = await dialog.showOpenDialog(parent, { properties: ["openFile", "multiSelections"], title: "Open files" });
-    if (res.canceled) return [];
-    return Promise.all(res.filePaths.map(grantFile));
-  }));
-  ipcMain.handle("uniview:open-path", guard(async (_e, path) => {
-    if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-    const expanded = path.startsWith("~") ? join(app.getPath("home"), path.slice(1)) : path;
-    return grantFile(expanded);
-  }));
+  for (const [channel, handler] of Object.entries(ensureFileOpen().handlers)) ipcMain.handle(channel, handler);
   ipcMain.handle("uniview:read", guard(async (_e, token, start, end, scopeId) => {
     if (scopeId) {
       const agentEntry = appAgents?.getGrant(token, scopeId);

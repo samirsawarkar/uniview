@@ -58,6 +58,7 @@ ipcRenderer.on("view:theme", (_e, theme) => {
 contextBridge.exposeInMainWorld("uniview", {
   pickFiles: () => ipcRenderer.invoke("uniview:pick"),
   openPath: (path) => ipcRenderer.invoke("uniview:open-path", String(path)),
+  restoreSession: (id) => ipcRenderer.invoke("uniview:session-restore", String(id)),
   reopenAgent: (scopeId, token) =>
     ipcRenderer.invoke("uniview:reopen-agent", String(scopeId), String(token)),
   viewGrant: (scopeIdOrArgs, maybePath) => {

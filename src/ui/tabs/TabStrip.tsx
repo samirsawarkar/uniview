@@ -64,6 +64,17 @@ export function TabStrip({
   const [hover, setHover] = useState<{ id: string; left: number } | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const [overflow, setOverflow] = useState({ left: false, right: false });
+  /** Where keyboard focus goes after the next render: a tab index (after Delete) or the active tab (after a menu action). */
+  const focusAfter = useRef<number | "active" | null>(null);
+
+  // Runs after every render so it sees the tab list the parent produced for the close.
+  useEffect(() => {
+    const want = focusAfter.current;
+    if (want === null) return;
+    focusAfter.current = null;
+    const id = want === "active" ? activeId : tabs[Math.min(want, tabs.length - 1)]?.id;
+    if (id) tabRefs.current.get(id)?.focus();
+  });
 
   const measure = useCallback(() => {
     const el = scrollRef.current;
@@ -109,9 +120,10 @@ export function TabStrip({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        const id = menu.id;
+        e.preventDefault();
+        const index = tabs.findIndex((t) => t.id === menu.id);
+        focusAfter.current = index >= 0 ? index : "active";
         setMenu(null);
-        tabRefs.current.get(id)?.focus();
       }
     };
     document.addEventListener("mousedown", onPointer);
@@ -167,6 +179,8 @@ export function TabStrip({
     }
     if (e.key === "Delete") {
       e.preventDefault();
+      // The tab that slides into this slot takes focus, or the previous one when this was the last.
+      focusAfter.current = index;
       onClose(tab.id);
       return;
     }
@@ -185,6 +199,7 @@ export function TabStrip({
   const hoverTab = hover ? tabs.find((t) => t.id === hover.id) : undefined;
 
   const run = (action: () => void) => {
+    focusAfter.current = "active";
     setMenu(null);
     action();
   };

@@ -107,6 +107,7 @@ export interface AgentConnectResult {
 export interface ElectronApi {
   pickFiles(): Promise<GrantedFile[]>;
   openPath(path: string): Promise<GrantedFile>;
+  restoreSession?(id: string): Promise<GrantedFile>;
   readRange(token: string, start: number, end: number, scopeId?: string): Promise<ArrayBuffer>;
   reveal(token: string): void;
   onOpenFiles(cb: (files: GrantedFile[]) => void): () => void;
@@ -151,6 +152,8 @@ export interface GrantedFile {
   size: number;
   scopeId?: string;
   sessionId?: string;
+  /** Set by the main process for files recorded in its session store. */
+  restoreId?: string;
 }
 
 export function hasElectronApi(): boolean {
@@ -193,6 +196,7 @@ export function toSource(f: GrantedFile, ownsScope = true): FileSource {
     name: f.name,
     size: f.size,
     path: f.path,
+    ...(f.restoreId && !f.scopeId ? { restoreId: f.restoreId } : {}),
     readAll: async (signal) => {
       if (f.scopeId && typeof fetch === "function") {
         try {
@@ -307,6 +311,7 @@ export function createElectronBridge(): ShellBridge {
     media,
     pickFiles: async () => (await api().pickFiles()).map((f) => toSource(f)),
     openPath: async (path) => toSource(await api().openPath(path)),
+    restoreSession: api().restoreSession ? async (id) => toSource(await api().restoreSession!(id)) : undefined,
     onExternalOpen: (cb) => api().onOpenFiles((files) => cb(files.map((f) => toSource(f)))),
     revealInFolder: (source) => {
       const token = tokens.get(source);
