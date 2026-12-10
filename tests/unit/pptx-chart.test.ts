@@ -50,6 +50,34 @@ function makePptxWithChart(chartXml: string | null, chartTarget = "../charts/cha
   return zipSync(files, { level: 6 });
 }
 
+const relsXml = (items: [string, string, string][]) =>
+  `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
+    .map(([id, type, target]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`)
+    .join("")}</Relationships>`;
+
+const chartFrame = (rid: string) =>
+  `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="2" name="Chart"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart ${NS_C} r:id="${rid}"/></a:graphicData></a:graphic></p:graphicFrame>`;
+
+function makeMultiSlidePptx(
+  slides: { frames: string[]; chartTargets: [string, string][] }[],
+  chartFiles: Record<string, string>,
+): Uint8Array {
+  const files: Record<string, Uint8Array> = {
+    "[Content_Types].xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`),
+    "_rels/.rels": strToU8(relsXml([["rId1", "officeDocument", "ppt/presentation.xml"]])),
+    "ppt/presentation.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><p:presentation ${NS_A} ${NS_R} ${NS_P}><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("")}</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>`),
+    "ppt/_rels/presentation.xml.rels": strToU8(relsXml(slides.map((_, i) => [`rId${i + 1}`, "slide", `slides/slide${i + 1}.xml`] as [string, string, string]))),
+  };
+  slides.forEach((s, i) => {
+    files[`ppt/slides/slide${i + 1}.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><p:sld ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${s.frames.map(chartFrame).join("")}</p:spTree></p:cSld></p:sld>`);
+    files[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = strToU8(relsXml(s.chartTargets.map(([rid, target]) => [rid, "chart", target] as [string, string, string])));
+  });
+  for (const [name, xml] of Object.entries(chartFiles)) files[`ppt/charts/${name}`] = strToU8(xml);
+  return zipSync(files, { level: 6 });
+}
+
+const tinyChart = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="2"/></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+
 describe("parseChartSpace", () => {
   it("parses a clustered column chart with series, categories, axis titles, legend, data labels, and colors", () => {
     const xml = wrapChart(`
@@ -240,5 +268,50 @@ describe("parsePptx chart integration", () => {
     const pres = parsePptx(makePptxWithChart(comboXml));
     const placeholder = pres.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
     expect(placeholder).toBeDefined();
+  });
+
+  it("parses one heavy chart part once when 20 frames on each of 50 slides reference it", () => {
+    const heavy = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="1000"/></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const bytes = makeMultiSlidePptx(
+      Array.from({ length: 50 }, () => ({
+        frames: Array.from({ length: 20 }, () => "rIdChart"),
+        chartTargets: [["rIdChart", "../charts/chart1.xml"]],
+      })),
+      { "chart1.xml": heavy },
+    );
+    const pres = parsePptx(bytes);
+    const charts = pres.slides.flatMap((s) => s.elements.filter((e): e is ChartEl => e.type === "chart"));
+    expect(charts).toHaveLength(1000);
+    expect(charts[0]!.chart.series[0]!.values).toHaveLength(1000);
+    for (const c of charts) expect(c.chart).toBe(charts[0]!.chart);
+  });
+
+  it("caps deck-wide parsed charts at 200 and shows placeholders beyond it", () => {
+    const slides = Array.from({ length: 25 }, (_, i) => ({
+      frames: Array.from({ length: 10 }, (_, j) => `rId${j}`),
+      chartTargets: Array.from({ length: 10 }, (_, j) => [`rId${j}`, `../charts/chart${i * 10 + j + 1}.xml`] as [string, string]),
+    }));
+    const chartFiles = Object.fromEntries(Array.from({ length: 250 }, (_, i) => [`chart${i + 1}.xml`, tinyChart]));
+    const pres = parsePptx(makeMultiSlidePptx(slides, chartFiles));
+    const charts = pres.slides.flatMap((s) => s.elements.filter((e) => e.type === "chart"));
+    const placeholders = pres.slides.flatMap((s) => s.elements.filter((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart"));
+    expect(charts).toHaveLength(200);
+    expect(placeholders).toHaveLength(50);
+  });
+
+  it("caps deck-wide cached chart points at 2 million and shows placeholders beyond it", () => {
+    const millionPointSeries = Array.from({ length: 100 }, (_, i) =>
+      `<c:ser><c:idx val="${i}"/><c:val><c:numRef><c:numCache><c:ptCount val="10000"/></c:numCache></c:numRef></c:val></c:ser>`,
+    ).join("");
+    const million = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/>${millionPointSeries}</c:barChart></c:plotArea></c:chart>`);
+    const bytes = makeMultiSlidePptx(
+      [{ frames: ["rId0", "rId1", "rId2"], chartTargets: [["rId0", "../charts/chart1.xml"], ["rId1", "../charts/chart2.xml"], ["rId2", "../charts/chart3.xml"]] }],
+      { "chart1.xml": million, "chart2.xml": million, "chart3.xml": million },
+    );
+    const pres = parsePptx(bytes);
+    const charts = pres.slides[0]!.elements.filter((e) => e.type === "chart");
+    const placeholders = pres.slides[0]!.elements.filter((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
+    expect(charts).toHaveLength(2);
+    expect(placeholders).toHaveLength(1);
   });
 });

@@ -2,7 +2,13 @@ import type { CSSProperties } from "react";
 import type { ChartDataLabels, ChartModel } from "../../core/pptx-chart";
 
 const DEFAULT_PALETTE = ["#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
-const MAX_SCATTER_POINTS = 10_000;
+const MAX_MARKS = 10_000;
+
+function seriesBudgets(series: { values: number[] }[], max: number): number[] {
+  const total = series.reduce((sum, s) => sum + s.values.length, 0);
+  if (total <= max) return series.map((s) => s.values.length);
+  return series.map((s) => Math.max(1, Math.floor((s.values.length / total) * max)));
+}
 
 function sliceColor(i: number, palette: string[]): string {
   const base = palette[i % palette.length]!;
@@ -83,15 +89,13 @@ export function ChartView({
   width,
   height,
   style,
-  palette,
 }: {
   chart: ChartModel;
   width: number;
   height: number;
   style?: CSSProperties;
-  palette?: string[];
 }) {
-  const activePalette = palette?.length ? palette : DEFAULT_PALETTE;
+  const activePalette = chart.palette?.length ? chart.palette : DEFAULT_PALETTE;
   const w = Math.max(width, 40);
   const h = Math.max(height, 40);
   const pad = 8;
@@ -250,6 +254,7 @@ export function ChartView({
     const xToPx = (x: number) => plotX + ((x - xScale.min) / (xScale.max - xScale.min || 1)) * plotW;
     const yToPx = (y: number) => plotY + plotH - ((y - yScale.min) / (yScale.max - yScale.min || 1)) * plotH;
     const showLine = (chart.scatterStyle ?? "").includes("line") || (chart.scatterStyle ?? "").includes("smooth");
+    const budgets = seriesBudgets(chart.series, MAX_MARKS);
 
     return (
       <g>
@@ -281,14 +286,10 @@ export function ChartView({
         })}
         <line x1={r2(plotX)} y1={r2(plotY)} x2={r2(plotX)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
         <line x1={r2(plotX)} y1={r2(plotY + plotH)} x2={r2(plotX + plotW)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
-        {(() => {
-          const totalPoints = chart.series.reduce((sum, s) => sum + s.values.length, 0);
-          return chart.series.map((s, si) => {
-            const budget = totalPoints > MAX_SCATTER_POINTS
-              ? Math.max(1, Math.floor((s.values.length / totalPoints) * MAX_SCATTER_POINTS))
-              : s.values.length;
-            const count = Math.min(s.values.length, budget);
-            const step = s.values.length > budget ? s.values.length / budget : 1;
+        {chart.series.map((s, si) => {
+          const budget = budgets[si]!;
+          const count = Math.min(s.values.length, budget);
+          const step = s.values.length > budget ? s.values.length / budget : 1;
           const pts: { x: number; y: number; rawY: number }[] = new Array(count);
           for (let k = 0; k < count; k++) {
             const idx = Math.floor(k * step);
@@ -325,8 +326,7 @@ export function ChartView({
               })}
             </g>
           );
-        });
-        })()}
+        })}
       </g>
     );
   };
@@ -425,6 +425,8 @@ export function ChartView({
 
     const normVal = (v: number, ci: number) => (isPercent ? (totals[ci] ? (v / totals[ci]!) * 100 : 0) : v);
 
+    const budgets = seriesBudgets(chart.series, MAX_MARKS);
+
     const seriesEls = (() => {
       const elements: React.ReactNode[] = [];
       if (chart.kind === "column" || chart.kind === "bar") {
@@ -438,8 +440,12 @@ export function ChartView({
           const avail = Math.max(2, stepPx - groupPad * 2);
           const barThick = isStacked ? avail : Math.max(1.5, (avail / serCount) * 0.88);
           const gap = isStacked ? 0 : (avail - barThick * serCount) / Math.max(1, serCount - 1);
+          const len = Math.min(catCount, s.values.length);
+          const count = Math.min(len, budgets[si]!);
+          const stride = len > count ? len / count : 1;
 
-          for (let ci = 0; ci < catCount; ci++) {
+          for (let k = 0; k < count; k++) {
+            const ci = Math.floor(k * stride);
             const raw = s.values[ci] ?? 0;
             const v = normVal(raw, ci);
             const base = isStacked ? (v >= 0 ? posAcc[ci]! : negAcc[ci]!) : 0;
@@ -480,24 +486,27 @@ export function ChartView({
         return elements;
       }
 
-      // Line or Area (also handles combo series)
+      // Line or area.
       const acc = new Array<number>(catCount).fill(0);
       chart.series.forEach((s, si) => {
-        const effectiveKind = s.kind ?? chart.kind;
         const dl = s.dataLabels ?? chart.dataLabels;
+        const budget = budgets[si]!;
+        const count = Math.min(s.values.length, budget);
+        const stride = count > 0 && s.values.length > count ? s.values.length / count : 1;
         const pts: { x: number; y: number; baseY: number; raw: number; pct: number }[] = [];
         for (let ci = 0; ci < s.values.length; ci++) {
           const raw = s.values[ci] ?? 0;
           const v = normVal(raw, ci);
           const base = isStacked ? acc[ci]! : 0;
           if (isStacked) acc[ci] = base + v;
+          if (ci < Math.floor(pts.length * stride)) continue;
           const x = plotX + (ci + 0.5) * stepPx;
           const y = plotY + plotH - valToFrac(base + v) * plotH;
           const baseY = plotY + plotH - (isStacked ? valToFrac(base) : zeroFrac) * plotH;
           pts.push({ x, y, baseY, raw, pct: v });
         }
         if (!pts.length) return;
-        if (effectiveKind === "area") {
+        if (chart.kind === "area") {
           const topPts = pts.map((p) => `${r2(p.x)},${r2(p.y)}`);
           const botPts = [...pts].reverse().map((p) => `${r2(p.x)},${r2(p.baseY)}`);
           elements.push(
@@ -522,7 +531,7 @@ export function ChartView({
           const label = formatLabel(p.raw, isPercent ? p.pct : undefined, chart.categories[pi], s.name, dl);
           elements.push(
             <g key={`pt-${si}-${pi}`}>
-              {s.showMarker !== false && effectiveKind === "line" ? (
+              {s.showMarker !== false && chart.kind === "line" ? (
                 <circle cx={r2(p.x)} cy={r2(p.y)} r={2.5} fill={s.color} stroke="#fff" strokeWidth={0.75} />
               ) : null}
               {label ? (

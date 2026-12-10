@@ -123,7 +123,6 @@ export interface Slide {
 }
 
 export interface Presentation {
-  themePalette?: string[];
   widthPt: number;
   heightPt: number;
   slides: Slide[];
@@ -714,8 +713,18 @@ function applyTransform(b: Box, t: Transform): Box {
   return { ...b, x: t.ox + (b.x - t.cx) * t.sx, y: t.oy + (b.y - t.cy) * t.sy, w: b.w * t.sx, h: b.h * t.sy };
 }
 
+interface ChartCache {
+  parts: Map<string, ChartModel | null>;
+  points: number;
+  parsed: number;
+}
+
+const MAX_PARSED_CHARTS = 200;
+const MAX_CACHED_CHART_POINTS = 2_000_000;
+
 interface SlideScope {
   chartCount: number;
+  charts: ChartCache;
   pkg: ZipPackage;
   rels: Rels;
   ctx: Ctx;
@@ -880,8 +889,16 @@ function readGraphicFrame(frame: Element, scope: SlideScope, t: Transform, out: 
     const chartRef = descendants(data, "chart")[0];
     const rid = attr(chartRef, "id");
     const rel = rid ? scope.rels.get(rid) : undefined;
-    const chartXml = rel && !rel.external ? scope.pkg.text(rel.target) : undefined;
+    const part = rel && !rel.external ? rel.target : undefined;
+    if (part && scope.charts.parts.has(part)) {
+      const cached = scope.charts.parts.get(part);
+      return void out.push(cached ? { type: "chart", ...box, chart: cached } : { type: "placeholder", ...box, label: "Chart" });
+    }
+    const chartXml = part ? scope.pkg.text(part) : undefined;
     if (chartXml) {
+      if (scope.charts.parsed >= MAX_PARSED_CHARTS || scope.charts.points >= MAX_CACHED_CHART_POINTS) {
+        return void out.push({ type: "placeholder", ...box, label: "Chart" });
+      }
       const palette = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
         .map((k) => scope.ctx.theme.colors[k])
         .filter((c): c is string => !!c)
@@ -895,8 +912,14 @@ function readGraphicFrame(frame: Element, scope: SlideScope, t: Transform, out: 
       };
       try {
         const chart = parseChartSpace(chartXml, { palette, resolveColor });
-        if (chart) return void out.push({ type: "chart", ...box, chart });
+        if (part) scope.charts.parts.set(part, chart ?? null);
+        if (chart) {
+          scope.charts.parsed++;
+          scope.charts.points += chart.series.reduce((sum, s) => sum + s.values.length, 0);
+          return void out.push({ type: "chart", ...box, chart });
+        }
       } catch (err) {
+        if (part) scope.charts.parts.set(part, null);
         scope.warnings.push(`Skipped chart details: ${(err as Error).message}`);
       }
     }
@@ -1047,6 +1070,7 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
   const warnings: string[] = [];
   const themeCache = new Map<string, Theme>();
   const layerCache = new Map<string, Layer | undefined>();
+  const charts: ChartCache = { parts: new Map(), points: 0, parsed: 0 };
 
   const slides: Slide[] = [];
   const ids = kids(kid(pres.documentElement, "sldIdLst"), "sldId");
@@ -1089,7 +1113,7 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
       const layout = layoutPart ? layerCache.get(key(layoutPart)) : undefined;
       const slideOverride = readClrMap(kid(path(doc, "clrMapOvr"), "overrideClrMapping"));
       const ctx: Ctx = { theme, clrMap: slideOverride ?? layout?.ctx.clrMap ?? clrMap };
-      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings, slideIndexByPart, chartCount: 0 };
+      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings, slideIndexByPart, chartCount: 0, charts };
       const cSld = kid(doc.documentElement, "cSld");
       const background = readBackground(cSld, ctx, rels) ?? layout?.background ?? master?.background ?? { color: "#FFFFFF" };
       const elements: SlideElement[] = [];
@@ -1108,12 +1132,5 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
   });
 
   const thumb = pkg.resolve("docProps/thumbnail.jpeg") ?? pkg.resolve("docProps/thumbnail.png");
-  const firstTheme = themeCache.values().next().value;
-  const themePalette = firstTheme
-    ? ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
-        .map((k) => firstTheme.colors[k])
-        .filter((c): c is string => !!c)
-        .map((c) => (c.startsWith("#") ? c : `#${c}`))
-    : undefined;
-  return { widthPt, heightPt, slides, thumbnailPart: thumb, pkg, warnings, themePalette };
+  return { widthPt, heightPt, slides, thumbnailPart: thumb, pkg, warnings };
 }

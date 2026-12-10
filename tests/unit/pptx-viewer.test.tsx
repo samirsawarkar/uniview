@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { strToU8, zipSync } from "fflate";
 import PptxViewer, { SlideView } from "../../src/viewers/PptxViewer";
 import { parseChartSpace } from "../../src/core/pptx-chart";
-import type { Presentation } from "../../src/core/pptx";
+import { parsePptx, type ChartEl, type Presentation } from "../../src/core/pptx";
 import { blobSource } from "../../src/shells/sources";
 import type { Detection } from "../../src/core/types";
 
@@ -233,10 +233,10 @@ describe("PptxViewer wave-c3 features", () => {
             grouping: "clustered",
             categories: ["A", "B", "C", "D", "E", "F", "G"],
             series: [{ name: "Pie", values: [10, 10, 10, 10, 10, 10, 10], color: "#111111" }],
+            palette,
           }}
           width={400}
           height={300}
-          palette={palette}
         />,
       );
     });
@@ -522,5 +522,126 @@ describe("PptxViewer wave-c3 features", () => {
     const circles = container.querySelectorAll("[data-testid='slide-chart'] circle");
     expect(circles.length).toBeGreaterThan(0);
     expect(circles.length).toBeLessThanOrEqual(10_000);
+  });
+
+  it("caps column chart marks at 10,000 across 100 series x 10,000 points", async () => {
+    const values = Array.from({ length: 10_000 }, (_, i) => (i % 97) + 1);
+    const series = Array.from({ length: 100 }, (_, s) => ({ name: `S${s}`, color: "#2563EB", values }));
+    await act(async () => {
+      root.render(
+        <SlideView
+          pres={{ widthPt: 720, heightPt: 540, slides: [], warnings: [] } as unknown as Presentation}
+          slide={{
+            index: 0,
+            hidden: false,
+            elements: [{
+              type: "chart",
+              x: 0,
+              y: 0,
+              w: 600,
+              h: 400,
+              rot: 0,
+              flipH: false,
+              flipV: false,
+              chart: { kind: "column", grouping: "clustered", categories: [], series },
+            }],
+          }}
+          urls={() => undefined}
+          width={600}
+        />,
+      );
+    });
+    const marks = container.querySelectorAll("[data-testid='slide-chart'] rect");
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.length).toBeLessThanOrEqual(10_000);
+  }, 300_000);
+
+  it("caps line chart marks at 10,000 across 100 series x 10,000 points", async () => {
+    const values = Array.from({ length: 10_000 }, (_, i) => (i % 97) + 1);
+    const series = Array.from({ length: 100 }, (_, s) => ({ name: `S${s}`, color: "#2563EB", values }));
+    await act(async () => {
+      root.render(
+        <SlideView
+          pres={{ widthPt: 720, heightPt: 540, slides: [], warnings: [] } as unknown as Presentation}
+          slide={{
+            index: 0,
+            hidden: false,
+            elements: [{
+              type: "chart",
+              x: 0,
+              y: 0,
+              w: 600,
+              h: 400,
+              rot: 0,
+              flipH: false,
+              flipV: false,
+              chart: { kind: "line", grouping: "clustered", categories: [], series },
+            }],
+          }}
+          urls={() => undefined}
+          width={600}
+        />,
+      );
+    });
+    const marks = container.querySelectorAll("[data-testid='slide-chart'] circle");
+    expect(marks.length).toBeGreaterThan(0);
+    expect(marks.length).toBeLessThanOrEqual(10_000);
+  }, 300_000);
+
+  it("uses each slide's own master theme accents for charts in a two-master deck", async () => {
+    const theme = (accent1: string, accent2: string) => `<?xml version="1.0" encoding="UTF-8"?><a:theme ${NS_A} name="T"><a:themeElements><a:clrScheme name="T">
+      <a:dk1><a:srgbClr val="000000"/></a:dk1><a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="111111"/></a:dk2><a:lt2><a:srgbClr val="EEEEEE"/></a:lt2>
+      <a:accent1><a:srgbClr val="${accent1}"/></a:accent1><a:accent2><a:srgbClr val="${accent2}"/></a:accent2>
+      <a:accent3><a:srgbClr val="333333"/></a:accent3><a:accent4><a:srgbClr val="444444"/></a:accent4>
+      <a:accent5><a:srgbClr val="555555"/></a:accent5><a:accent6><a:srgbClr val="666666"/></a:accent6>
+      <a:hlink><a:srgbClr val="0000FF"/></a:hlink><a:folHlink><a:srgbClr val="800080"/></a:folHlink>
+    </a:clrScheme><a:fontScheme name="T"><a:majorFont><a:latin typeface="Arial"/></a:majorFont><a:minorFont><a:latin typeface="Arial"/></a:minorFont></a:fontScheme><a:fmtScheme name="T"><a:fillStyleLst/><a:lnStyleLst/><a:effectStyleLst/><a:bgFillStyleLst/></a:fmtScheme></a:themeElements></a:theme>`;
+    const pie = `<?xml version="1.0" encoding="UTF-8"?><c:chartSpace ${NS_C} ${NS_A} ${NS_R}><c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>60</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>`;
+    const slide = (chartRid: string) => `<?xml version="1.0" encoding="UTF-8"?><p:sld ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+      <p:graphicFrame>
+        <p:nvGraphicFramePr><p:cNvPr id="2" name="Pie"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+        <p:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="3429000"/></p:xfrm>
+        <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart ${NS_C} r:id="${chartRid}"/></a:graphicData></a:graphic>
+      </p:graphicFrame>
+    </p:spTree></p:cSld></p:sld>`;
+    const layout = `<?xml version="1.0" encoding="UTF-8"?><p:sldLayout ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sldLayout>`;
+    const master = `<?xml version="1.0" encoding="UTF-8"?><p:sldMaster ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sldMaster>`;
+    const bytes = zipSync({
+      "[Content_Types].xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`),
+      "_rels/.rels": strToU8(rels([["rId1", "officeDocument", "ppt/presentation.xml"]])),
+      "ppt/presentation.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><p:presentation ${NS_A} ${NS_R} ${NS_P}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>`),
+      "ppt/_rels/presentation.xml.rels": strToU8(rels([["rId1", "slide", "slides/slide1.xml"], ["rId2", "slide", "slides/slide2.xml"]])),
+      "ppt/slides/slide1.xml": strToU8(slide("rIdChart")),
+      "ppt/slides/_rels/slide1.xml.rels": strToU8(rels([["rIdChart", "chart", "../charts/chart1.xml"], ["rIdLayout", "slideLayout", "../slideLayouts/slideLayout1.xml"]])),
+      "ppt/slides/slide2.xml": strToU8(slide("rIdChart")),
+      "ppt/slides/_rels/slide2.xml.rels": strToU8(rels([["rIdChart", "chart", "../charts/chart2.xml"], ["rIdLayout", "slideLayout", "../slideLayouts/slideLayout2.xml"]])),
+      "ppt/slideLayouts/slideLayout1.xml": strToU8(layout),
+      "ppt/slideLayouts/_rels/slideLayout1.xml.rels": strToU8(rels([["rIdMaster", "slideMaster", "../slideMasters/slideMaster1.xml"]])),
+      "ppt/slideLayouts/slideLayout2.xml": strToU8(layout),
+      "ppt/slideLayouts/_rels/slideLayout2.xml.rels": strToU8(rels([["rIdMaster", "slideMaster", "../slideMasters/slideMaster2.xml"]])),
+      "ppt/slideMasters/slideMaster1.xml": strToU8(master),
+      "ppt/slideMasters/_rels/slideMaster1.xml.rels": strToU8(rels([["rIdTheme", "theme", "../theme/theme1.xml"]])),
+      "ppt/slideMasters/slideMaster2.xml": strToU8(master),
+      "ppt/slideMasters/_rels/slideMaster2.xml.rels": strToU8(rels([["rIdTheme", "theme", "../theme/theme2.xml"]])),
+      "ppt/theme/theme1.xml": strToU8(theme("112233", "223344")),
+      "ppt/theme/theme2.xml": strToU8(theme("AABBCC", "BBCCDD")),
+      "ppt/charts/chart1.xml": strToU8(pie),
+      "ppt/charts/chart2.xml": strToU8(pie),
+    });
+
+    const pres = parsePptx(bytes);
+    const slide2Chart = pres.slides[1]!.elements.find((e): e is ChartEl => e.type === "chart");
+    expect(slide2Chart).toBeDefined();
+    await act(async () => {
+      root.render(
+        <SlideView pres={pres} slide={pres.slides[1]!} urls={() => undefined} width={720} />,
+      );
+    });
+    const paths = container.querySelectorAll("[data-testid='slide-chart'] path");
+    expect(paths.length).toBeGreaterThanOrEqual(2);
+    expect(paths[0]!.getAttribute("fill")).toBe("#AABBCC");
+    expect(paths[1]!.getAttribute("fill")).toBe("#BBCCDD");
   });
 });

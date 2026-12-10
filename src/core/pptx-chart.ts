@@ -18,7 +18,6 @@ export interface ChartSeries {
   xValues?: number[];
   dataLabels?: ChartDataLabels;
   showMarker?: boolean;
-  kind?: ChartKind;
 }
 
 export interface ChartAxis {
@@ -41,6 +40,7 @@ export interface ChartModel {
   dataLabels?: ChartDataLabels;
   holeSizePct?: number;
   scatterStyle?: string;
+  palette?: string[];
 }
 
 export interface ChartParseOptions {
@@ -251,14 +251,12 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
 
   const series: ChartSeries[] = [];
   let categories: string[] = [];
-  let colorCursor = 0;
 
   const rawSeries = kids(primary, "ser")
     .slice(0, MAX_SERIES_PER_CHART)
     .sort((a, b) => (numAttr(kid(a, "order"), "val") ?? 0) - (numAttr(kid(b, "order"), "val") ?? 0));
 
-  for (const ser of rawSeries) {
-    const idx = colorCursor++;
+  rawSeries.forEach((ser, idx) => {
     const name = readRichOrCachedText(kid(ser, "tx"));
     const color = resolveColor(kid(ser, "spPr")) ?? palette[idx % palette.length]!;
     const sliceColors: Record<number, string> = {};
@@ -273,7 +271,7 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
 
     const xValues = kind === "scatter" ? readNumericValues(kid(ser, "xVal")) : undefined;
     const values = kind === "scatter" ? readNumericValues(kid(ser, "yVal")) : readNumericValues(kid(ser, "val"));
-    if (!values.length) continue;
+    if (!values.length) return;
 
     const markerSym = attr(kid(kid(ser, "marker"), "symbol"), "val");
     const showMarker = kind === "line" ? markerSym !== "none" && markerSym !== undefined : undefined;
@@ -287,7 +285,7 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
       dataLabels: readDataLabels(kid(ser, "dLbls")) ?? chartDataLabels,
       showMarker,
     });
-  }
+  });
 
   if (!series.length) return undefined;
 
@@ -331,5 +329,6 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
     dataLabels: chartDataLabels ?? (series.length === 1 ? series[0]?.dataLabels : undefined),
     holeSizePct,
     scatterStyle,
+    palette,
   };
 }
