@@ -362,6 +362,26 @@ describe("PdfViewer", () => {
     expect(res.hits[0]?.page).toBe(1);
   });
 
+  it("keeps whole-word context and counts seam hits once at 256 KB window edges", async () => {
+    const W = 256 * 1024;
+    const pageOf = (str: string) =>
+      ({
+        numPages: 1,
+        getPage: vi.fn().mockResolvedValue({
+          getTextContent: vi.fn().mockResolvedValue({
+            items: [{ str, transform: [1, 0, 0, 1, 10, 100], width: 100, height: 12, hasEOL: false }],
+          }),
+        }),
+      }) as unknown as Parameters<typeof searchPdfDocument>[0];
+    const whole = { caseSensitive: false, wholeWord: true };
+    // "abc" ends exactly at the window edge but continues as "abcx": not a whole word.
+    const glued = await searchPdfDocument(pageOf(" ".repeat(W - 3) + "abcx tail"), "abc", whole, new Map());
+    expect(glued.hits).toHaveLength(0);
+    // "abc" straddles the edge: one hit, not two.
+    const straddle = await searchPdfDocument(pageOf(" ".repeat(W - 2) + "abc tail"), "abc", whole, new Map());
+    expect(straddle.hits).toHaveLength(1);
+  });
+
   it("cancels search on abort and caps results at 10,000", async () => {
     const ac = new AbortController();
     const docCancel = {
@@ -870,8 +890,8 @@ describe("PdfViewer", () => {
 
   it("keys saved state separately for same-name same-size different files", async () => {
     const { getPdfStorageKey, savePdfState, loadPdfState } = await import("../../src/viewers/pdf/pdf-helpers");
-    const k1 = getPdfStorageKey({ name: "doc.pdf", size: 1024, lastModified: 1, bytes: new Uint8Array([1, 2, 3, 4]) });
-    const k2 = getPdfStorageKey({ name: "doc.pdf", size: 1024, lastModified: 1, bytes: new Uint8Array([9, 8, 7, 6]) });
+    const k1 = getPdfStorageKey({ name: "doc.pdf", size: 1024 }, "fp-aaaa");
+    const k2 = getPdfStorageKey({ name: "doc.pdf", size: 1024 }, "fp-bbbb");
     expect(k1).not.toBe(k2);
     savePdfState(k1, { page: 3, zoom: "fit-page" });
     savePdfState(k2, { page: 7, zoom: "actual" });

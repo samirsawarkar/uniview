@@ -103,7 +103,7 @@ export default function PdfViewer({ source, onReady, active = true }: ViewerProp
   }
 
   if (!doc) return <Loading />;
-  return <PdfDocument doc={doc.doc} storageKey={getPdfStorageKey(source)} onReady={onReady} active={active} />;
+  return <PdfDocument doc={doc.doc} storageKey={getPdfStorageKey(source, doc.doc.fingerprints?.[0])} onReady={onReady} active={active} />;
 }
 
 function PdfDocument({

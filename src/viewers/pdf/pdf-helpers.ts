@@ -25,27 +25,14 @@ export interface PdfSavedState {
 
 const STORAGE_PREFIX = "uniview:pdf:";
 
-function fnv1a64k(bytes?: Uint8Array): number {
-  let hash = 0x811c9dc5;
-  if (!bytes) return hash;
-  const len = Math.min(bytes.length, 65536);
-  for (let i = 0; i < len; i++) {
-    hash ^= bytes[i]!;
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-export function getPdfStorageKey(source: {
-  path?: string;
-  name: string;
-  size: number;
-  lastModified?: number;
-  bytes?: Uint8Array;
-}): string {
+/**
+ * Per-file key for saved page/zoom. Desktop files use their path. Other sources use the
+ * document's own fingerprint from pdf.js (trailer /ID, or a hash of the file head), so two
+ * different files with the same name and size never share state.
+ */
+export function getPdfStorageKey(source: { path?: string; name: string; size: number }, fingerprint?: string | null): string {
   if (source.path) return `${STORAGE_PREFIX}path:${source.path}`;
-  const hash = fnv1a64k(source.bytes);
-  return `${STORAGE_PREFIX}${source.name}|${source.size}|${source.lastModified ?? 0}|${hash.toString(36)}`;
+  return `${STORAGE_PREFIX}${source.name}|${source.size}|${fingerprint ?? "nofp"}`;
 }
 
 export function loadPdfState(key: string): PdfSavedState | null {
@@ -263,11 +250,16 @@ export async function searchPdfDocument(
     for (let offset = 0; offset < fullText.length; offset += step) {
       if (signal?.aborted) break;
       const winEnd = Math.min(fullText.length, offset + WINDOW_SIZE);
-      const winMatches = findAll(fullText.slice(offset, winEnd), q, opts);
+      // One character of context on each side so whole-word checks see the real neighbours;
+      // a hit that uses a context character belongs to the neighbouring window (they overlap).
+      const ctxStart = Math.max(0, offset - 1);
+      const ctxEnd = Math.min(fullText.length, winEnd + 1);
+      const winMatches = findAll(fullText.slice(ctxStart, ctxEnd), q, opts);
 
       for (const wm of winMatches) {
-        const mStart = offset + wm.start;
-        const mEnd = offset + wm.end;
+        const mStart = ctxStart + wm.start;
+        const mEnd = ctxStart + wm.end;
+        if (mStart < offset || mEnd > winEnd) continue;
         if (mStart < lastMatchEnd) continue;
         lastMatchEnd = mEnd;
         if (hits.length >= MAX_SEARCH_HITS) {
