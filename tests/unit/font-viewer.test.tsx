@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { FontInfo } from "../../src/core/font-info";
-import type { FileSource } from "../../src/core/types";
+import type { Detection, FileSource } from "../../src/core/types";
+import { detect } from "../../src/core/detect";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,11 +65,11 @@ function makeInfo(patch: Partial<FontInfo> = {}): FontInfo {
   };
 }
 
-function makeSource() {
+function makeSource(name = "Test.ttf") {
   const bytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x01]);
   return {
     id: "font-1",
-    name: "Test.ttf",
+    name,
     size: bytes.byteLength,
     readAll: async () => bytes.buffer.slice(0) as ArrayBuffer,
     readRange: async (start: number, end: number) => bytes.buffer.slice(start, end) as ArrayBuffer,
@@ -111,17 +112,18 @@ describe("FontViewer", () => {
     root = null;
   });
 
-  async function render() {
+  async function render(options: { detection?: Detection; name?: string; active?: boolean } = {}) {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => {
       root!.render(
         <FontViewer
-          source={makeSource()}
-          detection={{ kind: "font", label: "Font", ext: "ttf", by: "extension" }}
+          source={makeSource(options.name ?? "Test.ttf")}
+          detection={options.detection ?? { kind: "font", label: "Font", ext: "ttf", by: "extension" }}
           onReady={() => {}}
           onOpen={() => {}}
+          active={options.active ?? true}
         />,
       );
     });
@@ -210,6 +212,22 @@ describe("FontViewer", () => {
     expect(q('[role="dialog"]')).toBeNull();
   });
 
+  it("leaves the glyph dialog alone when the tab is not active", async () => {
+    await render({ active: false });
+    await openTab("Characters");
+    const cell = qa(".fv-cell").find((item) => Number(item.dataset.cp) === 0x41)!;
+
+    await act(async () => {
+      cell.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(q('[role="dialog"]')).toBeTruthy();
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(q('[role="dialog"]')).toBeTruthy();
+  });
+
   it("drives variable axes from a named instance", async () => {
     holder.info = makeInfo({
       isVariable: true,
@@ -269,5 +287,16 @@ describe("FontViewer", () => {
     await render();
     const select = q<HTMLSelectElement>('select[aria-label="Face"]')!;
     expect(select.options).toHaveLength(2);
+  });
+
+  it("opens a .ttc collection with the face picker", async () => {
+    holder.info = makeInfo({ format: "Collection", faceCount: 2 });
+    const ttcf = new Uint8Array([0x74, 0x74, 0x63, 0x66, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+    const detection = detect("Test.ttc", ttcf);
+    expect(detection.kind).toBe("font");
+
+    await render({ detection, name: "Test.ttc" });
+    const select = q<HTMLSelectElement>('select[aria-label="Face"]');
+    expect(select?.options).toHaveLength(2);
   });
 });

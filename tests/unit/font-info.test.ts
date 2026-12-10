@@ -171,7 +171,65 @@ function fvarTable(axes: { tag: string; min: number; def: number; max: number }[
   return out;
 }
 
-/** A GSUB/GPOS table with a feature list and no lookups: enough for the tag list. */
+/** A format 4 cmap whose segments all claim [0x20, 0xFFFE]: reading it naively walks ~10^9 codepoints. */
+function hostileCmapFormat4(segments: number): Uint8Array {
+  const segs = segments + 1;
+  const out = new Uint8Array(16 + segs * 8);
+  const v = new DataView(out.buffer);
+  v.setUint16(0, 4);
+  v.setUint16(2, out.length & 0xffff);
+  v.setUint16(6, segs * 2);
+  const endCode = 14;
+  const startCode = endCode + segs * 2 + 2;
+  const idDelta = startCode + segs * 2;
+  for (let i = 0; i < segments; i++) {
+    v.setUint16(endCode + i * 2, 0xfffe);
+    v.setUint16(startCode + i * 2, 0x20);
+    v.setUint16(idDelta + i * 2, (1 - 0x20) & 0xffff);
+  }
+  // The mandatory 0xFFFF terminator segment.
+  v.setUint16(endCode + segments * 2, 0xffff);
+  v.setUint16(startCode + segments * 2, 0xffff);
+  v.setUint16(idDelta + segments * 2, 1);
+  return cmapTable(out, 3, 1);
+}
+
+/** A format 12/13 cmap of `groups` ranges over the surrogate block, which never fills the codepoint cap. */
+function hostileCmapGroups(format: 12 | 13, groups: number): Uint8Array {
+  const out = new Uint8Array(16 + groups * 12);
+  const v = new DataView(out.buffer);
+  v.setUint16(0, format);
+  v.setUint32(4, out.length);
+  v.setUint32(12, groups);
+  for (let i = 0; i < groups; i++) {
+    const g = 16 + i * 12;
+    v.setUint32(g, 0xd800);
+    v.setUint32(g + 4, 0xdfff);
+    v.setUint32(g + 8, 1);
+  }
+  return cmapTable(out, 3, 10);
+}
+
+/** A WOFF with one table whose declared uncompressed length is a lie. */
+function oneTableWoff(tag: string, data: Uint8Array, originalLength: number): Uint8Array {
+  const offset = 44 + 20;
+  const size = offset + ((data.length + 3) & ~3);
+  const out = new Uint8Array(size);
+  const v = new DataView(out.buffer);
+  out.set(ascii4("wOFF"), 0);
+  v.setUint32(4, 0x00010000);
+  v.setUint32(8, size);
+  v.setUint16(12, 1);
+  v.setUint32(16, size);
+  v.setUint16(20, 1);
+  out.set(ascii4(tag), 44);
+  v.setUint32(48, offset);
+  v.setUint32(52, data.length);
+  v.setUint32(56, originalLength);
+  out.set(data, offset);
+  return out;
+}
+
 function featureTable(tags: string[]): Uint8Array {
   const featureList = 10;
   const out = new Uint8Array(featureList + 2 + tags.length * 6);
@@ -434,6 +492,42 @@ describe("broken and compressed containers", () => {
     expect(info.names.family).toBe("Liberation Sans");
     expect(info.codepoints).toContain(0x41);
     expect(info.unitsPerEm).toBe(2048);
+  });
+});
+
+describe("hostile and oversized input", () => {
+  it("bounds a hostile format 4 cmap instead of walking a billion codepoints", async () => {
+    const bytes = smallFont({ 1: "Hostile", 2: "Regular" }, {}, hostileCmapFormat4(16_000));
+    const started = performance.now();
+    const info = await parseFontInfo(bytes);
+    const elapsed = performance.now() - started;
+
+    expect(elapsed).toBeLessThan(200);
+    expect(info.note.toLowerCase()).toContain("malformed");
+    expect(info.note.toLowerCase()).toContain("cmap");
+  });
+
+  it("bounds hostile format 12 and 13 group tables the same way", async () => {
+    for (const format of [12, 13] as const) {
+      const bytes = smallFont({ 1: "Hostile", 2: "Regular" }, {}, hostileCmapGroups(format, 100_000));
+      const started = performance.now();
+      const info = await parseFontInfo(bytes);
+      const elapsed = performance.now() - started;
+
+      expect(elapsed, `format ${format}`).toBeLessThan(200);
+      expect(info.note.toLowerCase(), `format ${format}`).toContain("malformed");
+    }
+  });
+
+  it("refuses a WOFF table that inflates far past its declared length", async () => {
+    const compressed = deflate(new Uint8Array(32 * 1024 * 1024));
+    expect(compressed.length).toBeLessThan(64 * 1024);
+
+    const started = performance.now();
+    const info = await parseFontInfo(oneTableWoff("name", compressed, 64));
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(info.valid).toBe(true);
+    expect(info.note).toMatch(/decompress/i);
   });
 });
 

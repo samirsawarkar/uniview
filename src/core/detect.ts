@@ -39,7 +39,7 @@ const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "jfif", "pjpeg", "gif", "webp"
 const VIDEO_EXTS = new Set(["mp4", "m4v", "mov", "webm", "mkv", "ogv", "3gp", "3g2", "avi", "wmv", "flv", "mpeg", "mpg", "m2ts", "mts"]);
 const AUDIO_EXTS = new Set(["mp3", "m4a", "aac", "wav", "wave", "ogg", "oga", "opus", "flac", "weba", "wma", "aiff", "aif", "mid", "midi", "amr"]);
 const SHEET_EXTS = new Set(["xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "ods", "fods", "csv", "tsv", "numbers"]);
-const FONT_EXTS = new Set(["ttf", "otf", "woff", "woff2"]);
+const FONT_EXTS = new Set(["ttf", "otf", "woff", "woff2", "ttc", "otc"]);
 const ZIP_EXTS = new Set(["zip", "jar", "apk", "aar", "whl", "nupkg", "vsix", "xpi", "cbz"]);
 
 const LABELS: Record<FormatKind, string> = {
@@ -216,6 +216,7 @@ export function detect(name: string, head: Uint8Array, mimeHint?: string): Detec
   }
   if (ascii(b, 0, 4) === "wOFF") return make("font", ext, "signature", "WOFF font");
   if (ascii(b, 0, 4) === "wOF2") return make("font", ext, "signature", "WOFF2 font");
+  if (ascii(b, 0, 4) === "ttcf") return make("font", ext, "signature", "Font collection");
   if (ascii(b, 0, 4) === "OTTO" || (startsWith(b, [0x00, 0x01, 0x00, 0x00]) && FONT_EXTS.has(ext)) || ascii(b, 0, 4) === "true") {
     return make("font", ext, "signature", "OpenType font");
   }

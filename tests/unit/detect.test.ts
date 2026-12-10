@@ -43,6 +43,15 @@ describe("detect by signature", () => {
     expect(heic.label).toMatch(/HEIC/);
   });
 
+  it("recognises .ttc/.otc collections by extension and ttcf signature", () => {
+    const ttcf = new Uint8Array([0x74, 0x74, 0x63, 0x66, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+    expect(detect("Fonts.ttc", ttcf).kind).toBe("font");
+    expect(detect("Fonts.otc", ttcf).kind).toBe("font");
+    const noExt = detect("noext", ttcf);
+    expect(noExt.kind).toBe("font");
+    expect(noExt.by).toBe("signature");
+  });
+
   it("lets the signature win over a wrong extension", () => {
     const d = detect("photo.pdf", bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
     expect(d.kind).toBe("image");

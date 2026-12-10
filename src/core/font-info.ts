@@ -175,6 +175,10 @@ const WOFF_NOTE = "This WOFF file could not be decompressed here, so the metadat
 
 const SFNT_VERSIONS = new Set([0x00010000, 0x74727565, 0x4f54544f, 0x00020000]);
 
+/** Hard ceilings on WOFF decompression, so a small compressed bomb cannot exhaust memory. */
+const MAX_WOFF_TABLE = 64 * 1024 * 1024;
+const MAX_WOFF_TOTAL = 256 * 1024 * 1024;
+
 export async function parseFontInfo(bytes: Uint8Array, faceIndex = 0): Promise<FontInfo> {
   const reader = new Reader(bytes);
   const signature = reader.tag(0);
@@ -202,7 +206,7 @@ export async function parseFontInfo(bytes: Uint8Array, faceIndex = 0): Promise<F
   return readSfnt(bytes, faceIndex, blankFontInfo());
 }
 
-async function inflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array | null> {
+async function inflate(data: Uint8Array<ArrayBuffer>, limit: number): Promise<Uint8Array | null> {
   if (typeof DecompressionStream !== "function") return null;
   try {
     // Straight through the streams rather than Blob().stream(), which older DOM shims lack.
@@ -219,8 +223,13 @@ async function inflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array | null
       const { done, value } = await reader.read();
       if (done) break;
       if (value) {
-        parts.push(value);
         total += value.length;
+        if (total > limit) {
+          // A table that inflates past its declared length is a bomb, not a font.
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        parts.push(value);
       }
     }
     const out = new Uint8Array(total);
@@ -243,6 +252,7 @@ async function woffToSfnt(bytes: Uint8Array): Promise<Uint8Array | null> {
   if (!count || count > 0x400 || !SFNT_VERSIONS.has(flavor)) return null;
 
   const tables: Table[] = [];
+  let declared = 0;
   for (let i = 0; i < count; i++) {
     const record = 44 + i * 20;
     if (!reader.has(record, 20)) return null;
@@ -251,12 +261,14 @@ async function woffToSfnt(bytes: Uint8Array): Promise<Uint8Array | null> {
     const compressedLength = reader.u32(record + 8);
     const originalLength = reader.u32(record + 12);
     const checksum = reader.u32(record + 16);
-    if (!tag || !reader.has(offset, compressedLength) || originalLength > 64 * 1024 * 1024) return null;
+    if (!tag || !reader.has(offset, compressedLength) || originalLength > MAX_WOFF_TABLE) return null;
+    declared += originalLength;
+    if (declared > MAX_WOFF_TOTAL) return null;
     let data: Uint8Array;
     if (compressedLength === originalLength) {
       data = bytes.subarray(offset, offset + originalLength);
     } else {
-      const inflated = await inflate(new Uint8Array(bytes.subarray(offset, offset + compressedLength)));
+      const inflated = await inflate(new Uint8Array(bytes.subarray(offset, offset + compressedLength)), originalLength);
       if (!inflated || inflated.length < originalLength) return null;
       data = inflated.subarray(0, originalLength);
     }
@@ -489,6 +501,10 @@ function readNames(reader: Reader, offset: number, info: FontInfo, namesById: Ma
 }
 
 const MAX_CODEPOINTS = 100_000;
+/** Ceilings on how much work a cmap may ask for, so a hostile table cannot hang the tab. */
+const MAX_CMAP_WORK = 0x110000;
+const MAX_CMAP_SEGMENTS = 8_192;
+const MALFORMED_CMAP = "The character map (cmap) is malformed, so the character list is incomplete.";
 
 function readCmap(reader: Reader, offset: number, info: FontInfo): number[] {
   const count = reader.u16(offset + 2);
@@ -530,11 +546,23 @@ function readCmap(reader: Reader, offset: number, info: FontInfo): number[] {
     if (codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff)) return;
     if (covered.size < MAX_CODEPOINTS) covered.add(codepoint);
   };
+  // Every segment may cost its whole span, so the spend is counted before the walk.
+  let work = 0;
+  const budget = (span: number): boolean => {
+    if (work + span > MAX_CMAP_WORK) {
+      info.note = MALFORMED_CMAP;
+      return false;
+    }
+    work += span;
+    return true;
+  };
 
   const format = reader.u16(best);
   if (format === 4) {
     const segX2 = reader.u16(best + 6);
-    const segments = segX2 >> 1;
+    const claimed = segX2 >> 1;
+    if (claimed > MAX_CMAP_SEGMENTS) info.note = MALFORMED_CMAP;
+    const segments = Math.min(claimed, MAX_CMAP_SEGMENTS);
     const endCodes = best + 14;
     const startCodes = endCodes + segX2 + 2;
     const deltas = startCodes + segX2;
@@ -544,6 +572,7 @@ function readCmap(reader: Reader, offset: number, info: FontInfo): number[] {
       const end = reader.u16(endCodes + i * 2);
       const start = reader.u16(startCodes + i * 2);
       if (start > end || start === 0xffff) continue;
+      if (!budget(end - start + 1)) break;
       const delta = reader.i16(deltas + i * 2);
       const rangeOffset = reader.u16(rangeOffsets + i * 2);
       for (let codepoint = start; codepoint <= end; codepoint++) {
@@ -562,10 +591,12 @@ function readCmap(reader: Reader, offset: number, info: FontInfo): number[] {
         if (glyph) add(codepoint);
       }
     }
-  } else if (format === 12) {
+  } else if (format === 12 || format === 13) {
     const groups = reader.u32(best + 12);
     if (!reader.has(best + 16, groups * 12)) info.truncated = true;
-    for (let i = 0; i < groups && covered.size < MAX_CODEPOINTS; i++) {
+    if (groups > MAX_CMAP_SEGMENTS) info.note = MALFORMED_CMAP;
+    const total = Math.min(groups, MAX_CMAP_SEGMENTS);
+    for (let i = 0; i < total && covered.size < MAX_CODEPOINTS; i++) {
       const group = best + 16 + i * 12;
       if (!reader.has(group, 12)) {
         info.truncated = true;
@@ -574,6 +605,7 @@ function readCmap(reader: Reader, offset: number, info: FontInfo): number[] {
       const start = reader.u32(group);
       const end = Math.min(reader.u32(group + 4), 0x10ffff);
       if (start > end) continue;
+      if (!budget(end - start + 1)) break;
       for (let codepoint = start; codepoint <= end && covered.size < MAX_CODEPOINTS; codepoint++) add(codepoint);
     }
   } else if (format === 6) {

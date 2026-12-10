@@ -85,12 +85,13 @@ interface CharMapProps {
   blocks: CoveredBlock[];
   family: string;
   metrics: Metrics;
+  active: boolean;
   onCopied?: (codepoint: number) => void;
 }
 
 const ZOOM_SIZE = 180;
 
-function CharMap({ codepoints, blocks, family, metrics, onCopied }: CharMapProps) {
+function CharMap({ codepoints, blocks, family, metrics, active, onCopied }: CharMapProps) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState(FALLBACK_BOX);
   const [scrollTop, setScrollTop] = useState(0);
@@ -111,13 +112,13 @@ function CharMap({ codepoints, blocks, family, metrics, onCopied }: CharMapProps
   }, []);
 
   useEffect(() => {
-    if (zoom === null) return;
+    if (zoom === null || !active) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") setZoom(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [zoom]);
+  }, [zoom, active]);
 
   useEffect(() => {
     if (copied === null) return;
@@ -275,7 +276,7 @@ function Details({ info, faceIndex, size }: DetailsProps) {
   );
 }
 
-export default function FontViewer({ source, onReady }: ViewerProps) {
+export default function FontViewer({ source, onReady, active = true }: ViewerProps) {
   const [faceIndex, setFaceIndex] = useState(0);
   const initialPrefs = useRef(loadPrefs()).current;
   const [text, setText] = useState(initialPrefs.text);
@@ -368,6 +369,7 @@ export default function FontViewer({ source, onReady }: ViewerProps) {
             codepoints={info.codepoints}
             blocks={info.blocks}
             family={name}
+            active={active}
             metrics={{ unitsPerEm: info.unitsPerEm, capHeight: info.capHeight, xHeight: info.xHeight }}
           />
         </div>
