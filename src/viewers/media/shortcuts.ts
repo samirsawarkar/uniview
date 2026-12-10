@@ -29,6 +29,9 @@ export type PlayerAction =
   | { type: "speedStep"; direction: 1 | -1 }
   | { type: "playlistStep"; direction: 1 | -1 }
   | { type: "chapterStep"; direction: 1 | -1 }
+  | { type: "subtitleDelay"; delta: number }
+  | { type: "toggleStats" }
+  | { type: "togglePlaylist" }
   | { type: "toggleShortcuts" };
 
 export function isEditableTarget(target: EventTarget | null): boolean {
@@ -47,6 +50,7 @@ export function keyToAction(
   if (e.ctrlKey) {
     if (e.key === "ArrowLeft") return { type: "chapterStep", direction: -1 };
     if (e.key === "ArrowRight") return { type: "chapterStep", direction: 1 };
+    if (e.key.toLowerCase() === "j") return { type: "toggleStats" };
     return null;
   }
 
@@ -82,6 +86,12 @@ export function keyToAction(
 
   if (e.key === "Home") return { type: "seekStart" };
   if (e.key === "End") return { type: "seekEnd" };
+
+  // mpv-style subtitle delay (z earlier / x later); no clash with the app's keys.
+  if (lower === "z") return { type: "subtitleDelay", delta: -0.1 };
+  if (lower === "x") return { type: "subtitleDelay", delta: 0.1 };
+  if (lower === "i") return { type: "toggleStats" };
+  if (lower === "p" && !e.shiftKey) return { type: "togglePlaylist" };
 
   if (e.key === ">" || (e.shiftKey && e.code === "Period")) {
     return { type: "speedStep", direction: 1 };
