@@ -17,9 +17,36 @@ export interface Book {
   spine: { part: string; mediaType: string }[];
   toc: TocEntry[];
   coverPart?: string;
+  /** encryption.xml protects content (not just fonts): the book cannot be shown. */
+  drm?: boolean;
+  /** encryption.xml only obfuscates embedded fonts; the text still reads with fallback fonts. */
+  obfuscatedFonts?: boolean;
   pkg: ZipPackage;
   /** media types by part path */
   types: Map<string, string>;
+}
+
+/** The only encryption algorithms an unreadable EPUB may use: embedded-font obfuscation. */
+const FONT_OBFUSCATION = new Set(["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"]);
+
+function readEncryption(pkg: ZipPackage): { drm: boolean; obfuscatedFonts: boolean } {
+  const xml = pkg.text("META-INF/encryption.xml");
+  if (!xml) return { drm: false, obfuscatedFonts: false };
+  let doc: Document;
+  try {
+    doc = parseXml(xml);
+  } catch {
+    // An encryption file that cannot be read is treated as protection rather than showing garbage.
+    return { drm: true, obfuscatedFonts: false };
+  }
+  let drm = false;
+  let obfuscatedFonts = false;
+  for (const data of descendants(doc, "EncryptedData")) {
+    const algorithm = attr(kid(data, "EncryptionMethod"), "Algorithm") ?? "";
+    if (FONT_OBFUSCATION.has(algorithm)) obfuscatedFonts = true;
+    else drm = true;
+  }
+  return { drm, obfuscatedFonts };
 }
 
 export function parseEpub(data: ArrayBuffer | Uint8Array): Book {
@@ -74,7 +101,8 @@ export function parseEpub(data: ArrayBuffer | Uint8Array): Book {
     if (ncx) toc = readNcx(pkg, ncx.href);
   }
   if (!toc.length) toc = spine.map((s, i) => ({ title: `Section ${i + 1}`, href: s.part, depth: 0 }));
-  return { title, author, language, spine, toc, coverPart, pkg, types };
+  const encryption = readEncryption(pkg);
+  return { title, author, language, spine, toc, coverPart, drm: encryption.drm, obfuscatedFonts: encryption.obfuscatedFonts, pkg, types };
 }
 
 function splitHref(base: string, href: string): { href: string; fragment?: string } {
@@ -124,6 +152,14 @@ function readNcx(pkg: ZipPackage, ncxPath: string): TocEntry[] {
 }
 
 const URL_ATTRS = ["src", "href", "poster", "xlink:href"];
+
+/** Reading chrome layered over the book's own styles: themes and line spacing set from the viewer. */
+const READING_CSS = `html{background:var(--uv-bg,#fff);color:var(--uv-fg,#1f1f1f)}
+html[data-uv-theme="sepia"]{--uv-bg:#f4ecd8;--uv-fg:#5b4636}
+html[data-uv-theme="dark"]{--uv-bg:#141312;--uv-fg:#e6e1d8;color-scheme:dark}
+body{background:transparent;color:inherit}
+a:any-link{color:inherit;text-decoration:underline;text-underline-offset:2px}
+body,p,li,dd,dt,blockquote,td{line-height:var(--uv-lh,1.6)!important}`;
 
 /**
  * Build a self-contained, script-free HTML document for one chapter.
@@ -178,7 +214,7 @@ export function chapterHtml(book: Book, part: string, urlFor: (part: string) => 
     .replace(/@import[^;]+;/g, "")
     .replace(/expression\s*\(/gi, "")
     .replace(/</g, "\\3c ");
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; font-src blob: data:; media-src blob:"><style>html{font:18px/1.6 Georgia,serif;color-scheme:light dark}body{max-width:42em;margin:0 auto;padding:2em 1.5em}img,svg{max-width:100%;height:auto}</style><style>${safeCss}</style></head><body>${clean}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; style-src 'unsafe-inline'; font-src blob: data:; media-src blob:"><style>html{font:18px/1.6 Georgia,serif}body{max-width:42em;margin:0 auto;padding:2em 1.5em}img,svg{max-width:100%;height:auto}</style><style>${safeCss}</style><style>${READING_CSS}</style></head><body>${clean}</body></html>`;
 }
 
 function rewriteCssUrls(css: string, cssPart: string, urlFor: (p: string) => string | undefined): string {
