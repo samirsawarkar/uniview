@@ -21,8 +21,13 @@ export interface JsonRow {
   childCount: number;
   /** Display text for a primitive (JSON-quoted for strings); "" for containers. */
   text: string;
-  /** Primitive value; null for containers. */
+  /** Primitive value; null for containers. Out-of-double-range numbers arrive as Infinity. */
   value: string | number | boolean | null;
+  /**
+   * Source lexeme for a number a double cannot reprint (1e400 -> Infinity, 20-digit integers that
+   * round); null otherwise. Copy value and Raw pretty emit it, so the output stays valid JSON.
+   */
+  source: string | null;
   /**
    * True when MAX_ROWS cut this container's children out of the row index: the row count says
    * `childCount` but the rows behind it are missing, so rebuilding the value would invent a
@@ -58,6 +63,17 @@ export const MAX_ROWS = 200_000;
 
 const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
+/**
+ * A parsed number whose source lexeme must survive (1e400, 12345678901234567890). A primitive
+ * cannot carry it, so the reviver boxes it and flattenJson moves the lexeme onto the row.
+ */
+const SOURCE = Symbol("jsonSource");
+
+function sourceOf(value: unknown): string | null {
+  if (value === null || typeof value !== "object" || !(SOURCE in value)) return null;
+  return (value as { [SOURCE]: string })[SOURCE];
+}
+
 export function childPath(parent: string, key: string | null, index: number): string {
   if (key === null) return `${parent}[${index}]`;
   return IDENT.test(key) ? `${parent}.${key}` : `${parent}[${JSON.stringify(key)}]`;
@@ -70,7 +86,7 @@ export function parseJsonText(input: string): JsonParse {
     return { ok: false, error: { message: "The file is empty", line: 1, column: 1, excerpt: [] } };
   }
   try {
-    return { ok: true, value: JSON.parse(text) as JsonValue, note: null };
+    return { ok: true, value: parseJson(text), note: null };
   } catch (err) {
     const strict = errorAt(err as Error, text);
     const stripped = stripJsonc(text);
@@ -78,7 +94,7 @@ export function parseJsonText(input: string): JsonParse {
       try {
         return {
           ok: true,
-          value: JSON.parse(stripped) as JsonValue,
+          value: parseJson(stripped),
           note: "Parsed as JSONC: comments and trailing commas ignored",
         };
       } catch {
@@ -94,7 +110,30 @@ export function parseJsonText(input: string): JsonParse {
 function kindOf(value: JsonValue): JsonKind {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
+  if (sourceOf(value) !== null) return "number";
   return typeof value as "string" | "number" | "boolean" | "object";
+}
+
+/**
+ * Parse with a reviver that keeps the source lexeme of numbers a double cannot reprint. Context is
+ * absent before the reviver gained it, so the check falls back to the parsed value.
+ */
+function parseJson(text: string): JsonValue {
+  // ponytail: a reviver walks the parsed result recursively, so a 10,000-level document overflows
+  // the stack where the plain builtin (iterative in V8) succeeds. Retry raw: that document still
+  // opens, its extreme numbers just reprint as the double. Chunked scanning if that ever bites.
+  try {
+    return JSON.parse(text, keepNumberSource) as JsonValue;
+  } catch (err) {
+    if (!(err instanceof RangeError)) throw err;
+    return JSON.parse(text) as JsonValue;
+  }
+}
+
+function keepNumberSource(_key: string, value: unknown, context?: { source?: string }): unknown {
+  if (typeof value !== "number" || typeof context?.source !== "string") return value;
+  const lossy = !Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value));
+  return lossy ? { [SOURCE]: context.source } : value;
 }
 
 interface Pending {
@@ -119,6 +158,7 @@ export function flattenJson(value: JsonValue, opts: { maxRows?: number } = {}): 
     }
     const item = pending.pop()!;
     const kind = kindOf(item.value);
+    const source = sourceOf(item.value);
     const container = kind === "object" || kind === "array";
     const rowIndex = rows.length;
     rows.push({
@@ -129,8 +169,9 @@ export function flattenJson(value: JsonValue, opts: { maxRows?: number } = {}): 
       kind,
       parent: item.parent,
       childCount: 0,
-      text: container ? "" : JSON.stringify(item.value),
-      value: container ? null : (item.value as string | number | boolean | null),
+      text: container ? "" : (source ?? JSON.stringify(item.value)),
+      value: container ? null : source !== null ? Number(source) : (item.value as string | number | boolean | null),
+      source,
       truncated: false,
     });
     if (kind === "array") {
@@ -242,13 +283,16 @@ export function matchRowIndices(
 export function rowsValue(rows: readonly JsonRow[], index: number): JsonValue {
   const root = rows[index];
   if (!root) return null;
-  if (root.kind !== "object" && root.kind !== "array") return root.value;
+  if (root.kind !== "object" && root.kind !== "array") return scalarValue(root);
   let end = index + 1;
   while (end < rows.length && rows[end]!.depth > root.depth) end++;
   const built = new Array<JsonValue>(end - index);
   for (let i = index; i < end; i++) {
     const row = rows[i]!;
-    const node: JsonValue = row.kind === "object" ? {} : row.kind === "array" ? [] : row.value;
+    // A null-prototype object keeps an own "__proto__" key; `{}` would send it to the setter and
+    // lose it, which made {__proto__: 1} copy as {}.
+    const node: JsonValue =
+      row.kind === "object" ? (Object.create(null) as JsonValue) : row.kind === "array" ? [] : scalarValue(row);
     built[i - index] = node;
     if (i === index) continue;
     const parent = built[row.parent - index];
@@ -256,6 +300,11 @@ export function rowsValue(rows: readonly JsonRow[], index: number): JsonValue {
     else if (parent !== null && typeof parent === "object") (parent as { [key: string]: JsonValue })[row.key ?? ""] = node;
   }
   return built[0] ?? null;
+}
+
+/** A primitive row's value, re-boxed when its source lexeme must survive pretty-printing. */
+function scalarValue(row: JsonRow): JsonValue {
+  return row.source === null ? row.value : ({ [SOURCE]: row.source } as unknown as JsonValue);
 }
 
 /** Text for `Copy value`: a string copies raw, a container copies pretty-printed JSON. */
@@ -277,12 +326,15 @@ export function copyText(rows: readonly JsonRow[], index: number): string | null
 const MAX_INDENT = 32;
 
 function childrenOf(value: JsonValue): [string | null, JsonValue][] | null {
+  if (sourceOf(value) !== null) return null;
   if (Array.isArray(value)) return value.map((child) => [null, child]);
   if (value !== null && typeof value === "object") return Object.entries(value);
   return null;
 }
 
 function scalarText(value: JsonValue): string {
+  const source = sourceOf(value);
+  if (source !== null) return source;
   if (value === null) return "null";
   if (typeof value === "string") return JSON.stringify(value);
   return String(value);
@@ -401,13 +453,13 @@ function jsonLines(text: string): JsonValue[] | null {
   const out: JsonValue[] = [];
   for (const line of lines) {
     try {
-      out.push(JSON.parse(line) as JsonValue);
+      out.push(parseJson(line));
       continue;
     } catch {
       /* a JSONC record is still a line */
     }
     try {
-      out.push(JSON.parse(stripJsonc(line)) as JsonValue);
+      out.push(parseJson(stripJsonc(line)));
     } catch {
       return null;
     }

@@ -212,6 +212,65 @@ describe("truncated subtrees", () => {
   });
 });
 
+describe("own __proto__ keys", () => {
+  const text = '{"__proto__": {"x": 1}, "a": 2}';
+
+  it("survives flattening, rebuild, Copy value and Raw pretty", () => {
+    const rows = rowsOf(text);
+    expect(rows.map((r) => r.path)).toEqual(["$", "$.__proto__", "$.__proto__.x", "$.a"]);
+    // Rebuilding with `{}` dropped the key: the assignment went to the prototype setter instead.
+    const rebuilt = rowsValue(rows, 0) as Record<string, JsonValue>;
+    expect(Object.getPrototypeOf(rebuilt)).toBeNull();
+    expect(Object.prototype.hasOwnProperty.call(rebuilt, "__proto__")).toBe(true);
+    const expected = '{\n  "__proto__": {\n    "x": 1\n  },\n  "a": 2\n}';
+    expect(prettyJson(rebuilt)).toBe(expected);
+    expect(copyText(rows, 0)).toBe(expected);
+    expect(copyText(rows, 1)).toBe('{\n  "x": 1\n}');
+  });
+
+  it("keeps a primitive __proto__ value", () => {
+    expect(copyText(rowsOf('{"__proto__": 1}'), 0)).toBe('{\n  "__proto__": 1\n}');
+    expect(Object.keys(Object.getPrototypeOf({}))).toEqual([]);
+  });
+});
+
+describe("numbers a double cannot reprint", () => {
+  // 1e400 overflows to Infinity and the 20-digit id rounds, both invalid or changed as JSON.
+  const text = '{"out": 1e400, "neg": -1e400, "id": 12345678901234567890, "ok": 1.5}';
+  const rows = rowsOf(text);
+  const at = (path: string) => rows.findIndex((r) => r.path === path);
+
+  it("keeps the source lexeme on the row and in Copy value", () => {
+    expect(rows[at("$.out")]).toMatchObject({ kind: "number", value: Infinity, source: "1e400" });
+    expect(copyText(rows, at("$.out"))).toBe("1e400");
+    expect(copyText(rows, at("$.neg"))).toBe("-1e400");
+    expect(copyText(rows, at("$.id"))).toBe("12345678901234567890");
+    expect(rows[at("$.ok")]!.source).toBeNull();
+    expect(copyText(rows, at("$.ok"))).toBe("1.5");
+  });
+
+  it("emits the lexemes in Raw pretty, so the output is still JSON", () => {
+    const pretty = prettyJson(rowsValue(rows, 0));
+    expect(pretty).toBe(
+      '{\n  "out": 1e400,\n  "neg": -1e400,\n  "id": 12345678901234567890,\n  "ok": 1.5\n}',
+    );
+    expect(() => JSON.parse(pretty)).not.toThrow();
+    expect((JSON.parse(pretty) as { id: number }).id).toBe(Number("12345678901234567890"));
+  });
+
+  it("keeps the lexeme on the JSONC and JSON Lines paths", () => {
+    expect(copyText(rowsOf('{"n": 1e400,}'), 1)).toBe("1e400");
+    expect(copyText(rowsOf("1e400\n2"), 1)).toBe("1e400");
+  });
+
+  it("falls back to the parsed value when the engine hands the reviver no source", () => {
+    // What an engine without the reviver context argument gives us: no lexeme, no crash.
+    const plain = flattenJson(JSON.parse('{"n": 1e400}') as JsonValue).rows;
+    expect(plain[1]!.source).toBeNull();
+    expect(copyText(plain, 1)).toBe("null");
+  });
+});
+
 describe("prettyJson", () => {
   it("matches JSON.stringify with a two-space indent", () => {
     const value: JsonValue = { a: [1, { b: "x" }], c: null, d: [], e: true, f: 'q"\\n' };
