@@ -52,6 +52,16 @@ describe("detect by signature", () => {
     expect(noExt.by).toBe("signature");
   });
 
+  it("recognises .ttc/.otc by extension when the head has no ttcf signature", () => {
+    for (const name of ["Fonts.ttc", "Fonts.otc", "FONTS.TTC"]) {
+      const d = detect(name, new Uint8Array(0));
+      expect(d.kind).toBe("font");
+      expect(d.by).toBe("extension");
+    }
+    const truncated = detect("Fonts.ttc", bytes(0x00, 0x01, 0x00, 0x00, 0x00, 0x05));
+    expect(truncated.kind).toBe("font");
+  });
+
   it("lets the signature win over a wrong extension", () => {
     const d = detect("photo.pdf", bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
     expect(d.kind).toBe("image");

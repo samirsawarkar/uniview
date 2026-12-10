@@ -7,7 +7,9 @@ import type { ViewerProps } from "./types";
 import "./font.css";
 
 const STORE_KEY = "uniview.font.v1";
-const DEFAULT_SIZES = [72, 48, 32, 24, 16, 12];
+const MIN_SIZE = 8;
+const MAX_SIZE = 200;
+const DEFAULT_SIZE = 48;
 const MAX_SAMPLE = 200;
 const ROW_H = 68;
 const CELL_W = 56;
@@ -19,13 +21,13 @@ type Backdrop = "light" | "dark" | "checker";
 
 interface Prefs {
   text: string;
-  sizes: string;
+  size: number;
   lineHeight: number;
   align: Align;
   background: Backdrop;
 }
 
-const DEFAULT_PREFS: Prefs = { text: "", sizes: DEFAULT_SIZES.join(", "), lineHeight: 1.3, align: "left", background: "light" };
+const DEFAULT_PREFS: Prefs = { text: "", size: DEFAULT_SIZE, lineHeight: 1.3, align: "left", background: "light" };
 
 const isAlign = (value: unknown): value is Align => value === "left" || value === "center" || value === "right";
 const isBackdrop = (value: unknown): value is Backdrop => value === "light" || value === "dark" || value === "checker";
@@ -39,7 +41,7 @@ export function loadPrefs(): Prefs {
     if (!data || typeof data !== "object") return { ...DEFAULT_PREFS };
     return {
       text: typeof data.text === "string" ? data.text.slice(0, MAX_SAMPLE) : "",
-      sizes: typeof data.sizes === "string" ? data.sizes : DEFAULT_PREFS.sizes,
+      size: typeof data.size === "number" && data.size >= MIN_SIZE && data.size <= MAX_SIZE ? Math.round(data.size) : DEFAULT_SIZE,
       lineHeight: typeof data.lineHeight === "number" && data.lineHeight >= 0.8 && data.lineHeight <= 3 ? data.lineHeight : DEFAULT_PREFS.lineHeight,
       align: isAlign(data.align) ? data.align : DEFAULT_PREFS.align,
       background: isBackdrop(data.background) ? data.background : DEFAULT_PREFS.background,
@@ -55,15 +57,6 @@ function savePrefs(prefs: Prefs): void {
   } catch {
     // Storage may be full or blocked; remembering the sample text is not worth an error.
   }
-}
-
-/** `24, 32 48` -> `[48, 32, 24]`, biggest first, eight sizes at most. */
-export function parseSizes(input: string): number[] {
-  const sizes = input
-    .split(/[^0-9]+/)
-    .map((part) => Number(part))
-    .filter((size) => Number.isFinite(size) && size >= 4 && size <= 400);
-  return [...new Set(sizes)].sort((a, b) => b - a).slice(0, 8);
 }
 
 const hexOf = (codepoint: number) => codepoint.toString(16).toUpperCase().padStart(4, "0");
@@ -217,6 +210,29 @@ function CharMap({ codepoints, blocks, family, metrics, active, onCopied }: Char
   );
 }
 
+interface FacePickerProps {
+  count: number;
+  value: number;
+  onChange: (index: number) => void;
+}
+
+/** Lets a collection's reader reach every face, including while one of them is broken. */
+function FacePicker({ count, value, onChange }: FacePickerProps) {
+  if (count < 2) return null;
+  return (
+    <label className="fv-field">
+      <span className="fv-label">Face</span>
+      <select className="fv-input" aria-label="Face" value={value} onChange={(event) => onChange(Number(event.target.value))}>
+        {Array.from({ length: count }, (_, index) => (
+          <option key={index} value={index}>
+            Face {index + 1}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 interface DetailsProps {
   info: FontInfo;
   faceIndex: number;
@@ -280,7 +296,7 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
   const [faceIndex, setFaceIndex] = useState(0);
   const initialPrefs = useRef(loadPrefs()).current;
   const [text, setText] = useState(initialPrefs.text);
-  const [sizesText, setSizesText] = useState(initialPrefs.sizes);
+  const [size, setSize] = useState(initialPrefs.size);
   const [lineHeight, setLineHeight] = useState(initialPrefs.lineHeight);
   const [align, setAlign] = useState<Align>(initialPrefs.align);
   const [background, setBackground] = useState<Backdrop>(initialPrefs.background);
@@ -306,16 +322,14 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
 
   useEffect(() => () => void (loaded?.face && document.fonts.delete(loaded.face)), [loaded]);
   useEffect(() => {
-    savePrefs({ text, sizes: sizesText, lineHeight, align, background });
-  }, [text, sizesText, lineHeight, align, background]);
+    savePrefs({ text, size, lineHeight, align, background });
+  }, [text, size, lineHeight, align, background]);
   useReady(!!loaded, onReady);
 
   const sample = useMemo(() => (loaded ? sampleFor(loaded.info) : { text: "", rtl: false, script: "", latinMissing: false }), [loaded]);
-  const sizes = useMemo(() => parseSizes(sizesText), [sizesText]);
   if (!loaded) return <Loading label="Reading font…" />;
 
   const { info, name, face, failure } = loaded;
-  const sizesToShow = sizes.length ? sizes : DEFAULT_SIZES;
   const sampleText = text || sample.text;
   const variationCss = info.axes.map((axis) => `"${axis.tag}" ${variations[axis.tag] ?? axis.default}`).join(", ");
   const featureCss = features.map((tag) => `"${tag}" 1`).join(", ");
@@ -359,6 +373,9 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
           <p className="fv-banner" role="alert">
             This font could not be drawn: {failure}. Its details are still readable.
           </p>
+          <div style={{ maxWidth: 240 }}>
+            <FacePicker count={info.faceCount} value={faceIndex} onChange={setFaceIndex} />
+          </div>
           <Details info={info} faceIndex={faceIndex} size={source.size} />
         </div>
       ) : tab === "details" ? (
@@ -402,8 +419,18 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
             </div>
 
             <label className="fv-field">
-              <span className="fv-label">Sizes</span>
-              <input className="fv-input" aria-label="Sizes" value={sizesText} onChange={(event) => setSizesText(event.target.value)} placeholder="12, 16, 24" />
+              <span className="fv-label">
+                Size <span className="muted">{size} px</span>
+              </span>
+              <input
+                type="range"
+                aria-label="Font size"
+                min={MIN_SIZE}
+                max={MAX_SIZE}
+                step={1}
+                value={size}
+                onChange={(event) => setSize(Number(event.target.value))}
+              />
             </label>
 
             <label className="fv-field">
@@ -436,16 +463,9 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
             </div>
 
             {info.faceCount > 1 && (
-              <label className="fv-field">
-                <span className="fv-label">Face</span>
-                <select className="fv-input" aria-label="Face" value={faceIndex} onChange={(event) => setFaceIndex(Number(event.target.value))}>
-                  {Array.from({ length: info.faceCount }, (_, index) => (
-                    <option key={index} value={index}>
-                      Face {index + 1}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div style={{ maxWidth: 240 }}>
+                <FacePicker count={info.faceCount} value={faceIndex} onChange={setFaceIndex} />
+              </div>
             )}
 
             {info.isVariable && (
@@ -515,14 +535,12 @@ export default function FontViewer({ source, onReady, active = true }: ViewerPro
               dir={sample.rtl ? "rtl" : "ltr"}
               style={{ textAlign: align, lineHeight }}
             >
-              {sizesToShow.map((size) => (
-                <div key={size} className="fv-row">
-                  <span className="fv-size">{size}</span>
-                  <div className="fv-line" style={{ ...glyphStyle, fontSize: size }}>
-                    {sampleText}
-                  </div>
+              <div className="fv-row">
+                <span className="fv-size">{size}</span>
+                <div className="fv-line" style={{ ...glyphStyle, fontSize: size }}>
+                  {sampleText}
                 </div>
-              ))}
+              </div>
               <div className="fv-script muted small">
                 {sample.script}
                 {face ? "" : " · preview unavailable"}

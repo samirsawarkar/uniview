@@ -7,13 +7,13 @@ import { detect } from "../../src/core/detect";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const holder = vi.hoisted(() => ({ info: null as FontInfo | null }));
+const holder = vi.hoisted(() => ({ info: null as FontInfo | null, faces: null as FontInfo[] | null }));
 
 vi.mock("../../src/core/font-info", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/core/font-info")>();
   return {
     ...actual,
-    parseFontInfo: async () => holder.info!,
+    parseFontInfo: async (_bytes: Uint8Array, faceIndex = 0) => (holder.faces ?? [])[faceIndex] ?? holder.info!,
     extractFace: (bytes: Uint8Array) => bytes,
   };
 });
@@ -65,6 +65,19 @@ function makeInfo(patch: Partial<FontInfo> = {}): FontInfo {
   };
 }
 
+/** A second face that only covers Kana, so the sample and the metadata must both change. */
+function makeSecondFace(): FontInfo {
+  const codepoints = [...new Set([..."こんにちは世界、これはフォントの見本です。"].map((char) => char.codePointAt(0)!))];
+  return makeInfo({
+    format: "Collection",
+    faceCount: 2,
+    names: { ...makeInfo().names, family: "Second Face", subfamily: "Kana", fullName: "Second Face Kana", postScriptName: "SecondFace-Kana" },
+    hasLatin: false,
+    codepoints,
+    blocks: [{ name: "Hiragana", start: 0x3041, end: 0x3096, count: codepoints.length }],
+  });
+}
+
 function makeSource(name = "Test.ttf") {
   const bytes = new Uint8Array([0x00, 0x01, 0x00, 0x00, 0x00, 0x01]);
   return {
@@ -94,6 +107,7 @@ describe("FontViewer", () => {
 
   beforeEach(() => {
     holder.info = makeInfo();
+    holder.faces = null;
     localStorage.clear();
     (globalThis as any).FontFace = FakeFontFace;
     (globalThis as any).ResizeObserver = class {
@@ -143,14 +157,43 @@ describe("FontViewer", () => {
     await click(qa('[role="tab"]').find((tab) => tab.textContent === name) ?? null);
   }
 
-  it("draws the sample text at the default waterfall sizes", async () => {
+  async function setValue(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null, value: string) {
+    expect(element).toBeTruthy();
+    const proto =
+      element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(element, value);
+      element!.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+    });
+  }
+
+  it("draws the sample text at the default preview size", async () => {
     await render();
     const sheet = q('[data-testid="font-sheet"]')!;
     expect(sheet.textContent).toContain("The quick brown fox jumps over the lazy dog");
     const lines = qa(".fv-line");
-    expect(lines).toHaveLength(6);
-    expect(lines[0]!.getAttribute("style")).toContain("font-size: 72px");
-    expect(lines[5]!.getAttribute("style")).toContain("font-size: 12px");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]!.getAttribute("style")).toContain("font-size: 48px");
+  });
+
+  it("sets the preview size with the size slider, leaving line height separate", async () => {
+    await render();
+    const size = q<HTMLInputElement>('input[aria-label="Font size"]');
+    expect(size).toBeTruthy();
+    expect(size!.min).toBe("8");
+    expect(size!.max).toBe("200");
+
+    await setValue(size, "136");
+    expect(q(".fv-line")!.getAttribute("style")).toContain("font-size: 136px");
+    expect(q('[data-testid="font-sheet"]')!.getAttribute("style")).toContain("line-height: 1.3");
+
+    await setValue(q<HTMLInputElement>('input[aria-label="Line height"]'), "2");
+    expect(q('[data-testid="font-sheet"]')!.getAttribute("style")).toContain("line-height: 2");
+    expect(q(".fv-line")!.getAttribute("style")).toContain("font-size: 136px");
+
+    const stored = JSON.parse(localStorage.getItem("uniview.font.v1") ?? "{}");
+    expect(stored.size).toBe(136);
+    expect(stored.lineHeight).toBe(2);
   });
 
   it("reports the font's own metadata on the Details tab", async () => {
@@ -280,6 +323,48 @@ describe("FontViewer", () => {
     await render();
     expect(q('[role="alert"]')!.textContent).toContain("bad outlines");
     expect(q(".fv-details")!.textContent).toContain("Test Sans");
+  });
+
+  it("keeps the face picker visible when the first face fails to load", async () => {
+    holder.faces = [makeInfo({ format: "Collection", faceCount: 2 }), makeSecondFace()];
+    let loads = 0;
+    (globalThis as any).FontFace = class extends FakeFontFace {
+      override load() {
+        loads += 1;
+        return loads === 1 ? Promise.reject(new Error("bad outlines")) : Promise.resolve(this);
+      }
+    };
+    await render();
+
+    expect(q('[role="alert"]')!.textContent).toContain("bad outlines");
+    const select = q<HTMLSelectElement>('select[aria-label="Face"]');
+    expect(select?.options).toHaveLength(2);
+
+    await setValue(select, "1");
+    expect(q('[role="alert"]')).toBeNull();
+    expect(q(".fv-line")).toBeTruthy();
+  });
+
+  it("picks a collection's second face and changes the preview and metadata", async () => {
+    holder.faces = [makeInfo({ format: "Collection", faceCount: 2 }), makeSecondFace()];
+    await render();
+    expect(q(".fv-line")!.textContent).toContain("The quick brown fox");
+    expect(q(".fv-script")!.textContent).toContain("Latin");
+
+    await openTab("Details");
+    expect(q(".fv-details")!.textContent).toContain("Test Sans");
+    expect(q(".fv-details")!.textContent).toContain("Showing face");
+
+    await openTab("Sample");
+    await setValue(q<HTMLSelectElement>('select[aria-label="Face"]'), "1");
+
+    expect(q(".fv-line")!.textContent).toBe("こんにちは世界、これはフォントの見本です。");
+    expect(q(".fv-script")!.textContent).toContain("Kana");
+
+    await openTab("Details");
+    const details = q(".fv-details")!.textContent!;
+    expect(details).toContain("Second Face");
+    expect(details).toContain("SecondFace-Kana");
   });
 
   it("offers a face picker for collections", async () => {
