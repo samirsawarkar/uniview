@@ -141,15 +141,21 @@ function yieldToIdle(): Promise<void> {
   });
 }
 
-export function buildPageSearchText(items: CachedTextItem[]): {
-  fullText: string;
-  bounds: { start: number; end: number; item: CachedTextItem }[];
-} {
+const SEARCH_SLICE_ITEMS = 2000;
+const SEARCH_SLICE_MS = 8;
+
+async function buildPageSearchTextAsync(
+  items: CachedTextItem[],
+  signal?: AbortSignal,
+): Promise<{ fullText: string; bounds: { start: number; end: number; item: CachedTextItem }[] } | null> {
   const parts: string[] = [];
   const bounds: { start: number; end: number; item: CachedTextItem }[] = [];
   let cursor = 0;
+  let sliceStart = performance.now();
+  let sliceCount = 0;
 
   for (let i = 0; i < items.length; i++) {
+    if (signal?.aborted) return null;
     const item = items[i]!;
     if (i > 0) {
       const prev = items[i - 1]!;
@@ -174,6 +180,14 @@ export function buildPageSearchText(items: CachedTextItem[]): {
     parts.push(item.str);
     bounds.push({ start, end, item });
     cursor = end;
+
+    sliceCount++;
+    if (i + 1 < items.length && (sliceCount >= SEARCH_SLICE_ITEMS || performance.now() - sliceStart >= SEARCH_SLICE_MS)) {
+      await yieldToIdle();
+      if (signal?.aborted) return null;
+      sliceStart = performance.now();
+      sliceCount = 0;
+    }
   }
 
   return { fullText: parts.join(""), bounds };
@@ -214,7 +228,9 @@ export async function searchPdfDocument(
     }
     totalItems += items.length;
 
-    const { fullText, bounds } = buildPageSearchText(items);
+    const built = await buildPageSearchTextAsync(items, signal);
+    if (!built) break;
+    const { fullText, bounds } = built;
     const matches = findAll(fullText, q, opts);
 
     // Linear merge of sorted matches against sorted item bounds; emit one hit per match.

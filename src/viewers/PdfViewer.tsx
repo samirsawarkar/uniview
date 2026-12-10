@@ -359,7 +359,7 @@ function PdfDocument({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, doc.numPages, goTo, page]);
+  }, [active, doc.numPages, goTo, handlePrint, page]);
 
   const hitsByPage = useMemo(() => {
     const map = new Map<number, { hit: PdfSearchHit; isCurrent: boolean }[]>();
@@ -722,16 +722,17 @@ function PdfPage({
       {hits && vpTransform && (
         <div className="pdf-find-highlights">
           {hits.map(({ hit, isCurrent }, idx) => {
-            const p = pdfjs.Util.transform(vpTransform, [1, 0, 0, 1, hit.left, hit.top]);
+            const p1 = pdfjs.Util.transform(vpTransform, [1, 0, 0, 1, hit.left, hit.top]);
+            const p2 = pdfjs.Util.transform(vpTransform, [1, 0, 0, 1, hit.left + hit.width, hit.top + hit.height]);
             return (
               <div
                 key={idx}
                 className={`pdf-find-hit${isCurrent ? " current" : ""}`}
                 style={{
-                  left: p[4],
-                  top: p[5] - hit.height * scale,
-                  width: hit.width * scale,
-                  height: hit.height * scale,
+                  left: Math.min(p1[4], p2[4]),
+                  top: Math.min(p1[5], p2[5]),
+                  width: Math.max(4, Math.abs(p2[4] - p1[4])),
+                  height: Math.max(4, Math.abs(p2[5] - p1[5])),
                 }}
               />
             );
