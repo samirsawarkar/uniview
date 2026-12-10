@@ -229,6 +229,30 @@ describe("EpubViewer", () => {
     expect(position()).toBe("Chapter 2 of 2 · 75 %");
   });
 
+  it("reopens on the cover when the book was closed without reading", async () => {
+    const source = sourceOf(makeCoverEpub());
+    await open(source);
+    expect(container.querySelector("[data-testid='epub-cover']")).not.toBeNull();
+    await act(async () => root.unmount());
+    expect(loadEpubPosition(readingKey(source))).toBeUndefined();
+    root = createRoot(container);
+    await open(source);
+    expect(container.querySelector("[data-testid='epub-cover']")).not.toBeNull();
+  });
+
+  it("reopens inside the chapter where the book was closed", async () => {
+    const source = sourceOf(makeEpub());
+    await open(source);
+    await press("PageDown");
+    expect(position()).toBe("Chapter 2 of 2 · 50 %");
+    await act(async () => root.unmount());
+    expect(loadEpubPosition(readingKey(source))).toEqual({ spine: 1, ratio: 0 });
+    root = createRoot(container);
+    await open(source);
+    expect(container.querySelector("[data-testid='epub-cover']")).toBeNull();
+    expect(position()).toBe("Chapter 2 of 2 · 50 %");
+  });
+
   it("turns pages with arrows, PageDown/PageUp and Space, and keeps Alt+arrows for chapters", async () => {
     await open(sourceOf(makeEpub()));
     expect(position()).toBe("Chapter 1 of 2 · 0 %");
@@ -354,6 +378,21 @@ describe("EpubViewer", () => {
     const win = frameWin();
     const doc = frameDoc();
     expect(win.getComputedStyle(doc.querySelector("p")!).color).toBe("rgb(230, 225, 216)");
+    expect(win.getComputedStyle(doc.querySelector("p")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(win.getComputedStyle(doc.querySelector("img")!).backgroundColor).toBe("rgb(1, 2, 3)");
+  });
+
+  it("keeps publisher text readable on the sepia theme and leaves images alone", async () => {
+    await open(sourceOf(makeStyledEpub()));
+    await loadChapter();
+    const theme = container.querySelector("select[aria-label='Reading theme']") as HTMLSelectElement;
+    await act(async () => {
+      theme.value = "sepia";
+      theme.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const win = frameWin();
+    const doc = frameDoc();
+    expect(win.getComputedStyle(doc.querySelector("p")!).color).toBe("rgb(91, 70, 54)");
     expect(win.getComputedStyle(doc.querySelector("p")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(win.getComputedStyle(doc.querySelector("img")!).backgroundColor).toBe("rgb(1, 2, 3)");
   });

@@ -133,6 +133,7 @@ function Reader({ book, storageKey, onReady, active }: { book: Book; storageKey:
     saved && saved.spine === firstIndex ? { restore: saved.ratio } : null,
   );
   const scrollTimer = useRef<number | undefined>(undefined);
+  const coverShownRef = useRef(false);
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   const urls = useRef<{ book: Book; map: Map<string, string> }>({ book, map: new Map() });
   if (urls.current.book !== book) urls.current = { book, map: new Map() };
@@ -193,6 +194,7 @@ function Reader({ book, storageKey, onReady, active }: { book: Book; storageKey:
   const coverUrl = useMemo(() => (showCover && book.coverPart ? urlFor(book.coverPart) : undefined), [showCover, book, urlFor]);
   // A cover that cannot be read still opens on chapter one rather than a blank frame.
   const coverShown = showCover && !!coverUrl;
+  coverShownRef.current = coverShown;
   const html = useMemo(() => (coverShown ? "" : chapterHtml(book, part, urlFor)), [book, part, urlFor, coverShown]);
 
   const openChapter = useCallback((next: number, opts?: { fragment?: string; bottom?: boolean }) => {
@@ -290,6 +292,8 @@ function Reader({ book, storageKey, onReady, active }: { book: Book; storageKey:
 
   useEffect(() => {
     const save = () => {
+      // Closing on the cover leaves no position behind, so the next open shows the cover again.
+      if (coverShownRef.current) return;
       const se = frame.current?.contentDocument?.scrollingElement;
       if (se) {
         const max = se.scrollHeight - se.clientHeight;
