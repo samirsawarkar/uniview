@@ -87,6 +87,67 @@ describe('text-search', () => {
     expect(root.querySelectorAll('mark')).toHaveLength(0);
     expect(root.querySelector('p')?.textContent).toBe('Alpha beta alpha');
   });
+
+  it('highlightRanges matches across inline elements and marks all segments of current hit', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p>Hel<b>lo</b> world Hel<i>lo</i></p>';
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const res = highlightRanges(root, 'Hello', { currentIndex: 0 });
+    expect(res.marks).toHaveLength(4);
+    expect(res.marks[0]?.textContent).toBe('Hel');
+    expect(res.marks[1]?.textContent).toBe('lo');
+    expect(res.marks[0]?.classList.contains('uv-find-current')).toBe(true);
+    expect(res.marks[1]?.classList.contains('uv-find-current')).toBe(true);
+    expect(res.marks[2]?.classList.contains('uv-find-current')).toBe(false);
+    expect(res.marks[3]?.classList.contains('uv-find-current')).toBe(false);
+    expect(scrollSpy).toHaveBeenCalledTimes(1);
+    expect(scrollSpy.mock.instances[0]).toBe(res.marks[0]);
+  });
+
+  it('highlightRanges matches spanning three nodes', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p><span>H</span><b>e</b><i>llo</i></p>';
+
+    const res = highlightRanges(root, 'Hello');
+    expect(res.marks).toHaveLength(3);
+    expect(res.marks.map((m) => m.textContent).join('')).toBe('Hello');
+    expect(res.marks.every((m) => m.classList.contains('uv-find-current'))).toBe(true);
+  });
+
+  it('highlightRanges does not match across block boundaries', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<p>Hel</p><p>lo</p><div>Al</div><div>pha</div>';
+
+    expect(highlightRanges(root, 'Hello').marks).toHaveLength(0);
+    expect(highlightRanges(root, 'Alpha').marks).toHaveLength(0);
+  });
+
+  it('clear restores original innerHTML exactly', () => {
+    const root = document.createElement('div');
+    const original = '<p>Hel<b>lo</b> <i>wor</i>ld</p>';
+    root.innerHTML = original;
+
+    const res = highlightRanges(root, 'Hello world');
+    expect(res.marks.length).toBeGreaterThan(0);
+    res.clear();
+    expect(root.innerHTML).toBe(original);
+  });
+
+  it('highlightRanges caps at 10,000 hits and completes quickly', () => {
+    const root = document.createElement('div');
+    root.textContent = 'a'.repeat(10_500);
+
+    const start = performance.now();
+    const res = highlightRanges(root, 'a');
+    const elapsed = performance.now() - start;
+
+    expect(res.marks).toHaveLength(10_000);
+    expect(elapsed).toBeLessThan(2000);
+    res.clear();
+    expect(root.textContent).toHaveLength(10_500);
+  });
 });
 
 describe('FindBar', () => {

@@ -43,6 +43,53 @@ export function findAll(text: string, query: string, opts: FindOptions = {}): Te
   return hits;
 }
 
+const BLOCK_TAGS = new Set([
+  'P',
+  'DIV',
+  'LI',
+  'TD',
+  'TH',
+  'H1',
+  'H2',
+  'H3',
+  'H4',
+  'H5',
+  'H6',
+  'BLOCKQUOTE',
+  'PRE',
+  'SECTION',
+  'ARTICLE',
+  'HEADER',
+  'FOOTER',
+  'ASIDE',
+  'MAIN',
+  'NAV',
+  'TR',
+  'DT',
+  'DD',
+  'FIGCAPTION',
+  'FIGURE',
+  'ADDRESS',
+  'HR',
+]);
+
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT']);
+const BLOCK_SEP = '\u0000';
+
+interface TextSegment {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+function isHiddenElement(el: HTMLElement): boolean {
+  return (
+    Boolean(el.hidden) ||
+    el.style?.display === 'none' ||
+    el.style?.visibility === 'hidden'
+  );
+}
+
 export function highlightRanges(
   root: HTMLElement,
   query: string,
@@ -51,66 +98,115 @@ export function highlightRanges(
   const marks: HTMLElement[] = [];
   if (!query) return { marks, clear: () => {} };
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      const tag = parent.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') {
-        return NodeFilter.FILTER_REJECT;
+  const segments: TextSegment[] = [];
+  const chunks: string[] = [];
+  let offset = 0;
+
+  const pushSeparator = () => {
+    if (chunks.length > 0 && chunks[chunks.length - 1] !== BLOCK_SEP) {
+      chunks.push(BLOCK_SEP);
+      offset += 1;
+    }
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const el = node as HTMLElement;
+      const tag = el.tagName;
+      if (SKIP_TAGS.has(tag) || isHiddenElement(el)) return;
+      if (tag === 'BR') {
+        pushSeparator();
+        return;
       }
-      return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-    },
-  });
+      const isBlock = el !== root && BLOCK_TAGS.has(tag);
+      if (isBlock) pushSeparator();
+      for (let child = el.firstChild; child; child = child.nextSibling) {
+        walk(child);
+      }
+      if (isBlock) pushSeparator();
+      return;
+    }
 
-  const textNodes: Text[] = [];
-  let current: Node | null;
-  while ((current = walker.nextNode())) {
-    textNodes.push(current as Text);
-  }
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.nodeValue ?? '';
+      if (text.length === 0) return;
+      segments.push({ node: node as Text, start: offset, end: offset + text.length });
+      chunks.push(text);
+      offset += text.length;
+    }
+  };
 
-  for (const node of textNodes) {
-    const text = node.nodeValue ?? '';
-    const ranges = findAll(text, query, opts);
-    if (ranges.length === 0) continue;
+  walk(root);
 
+  const hits = findAll(chunks.join(''), query, opts);
+  if (hits.length === 0) return { marks, clear: () => {} };
+
+  const hitMarks: HTMLElement[][] = Array.from({ length: hits.length }, () => []);
+  let hitIdx = 0;
+
+  for (const seg of segments) {
+    while (hitIdx < hits.length && hits[hitIdx]!.end <= seg.start) {
+      hitIdx++;
+    }
+    if (hitIdx >= hits.length) break;
+    if (hits[hitIdx]!.start >= seg.end) continue;
+
+    const text = seg.node.nodeValue ?? '';
     const frag = document.createDocumentFragment();
     let cursor = 0;
+    let i = hitIdx;
 
-    for (const r of ranges) {
-      if (marks.length >= MAX_HITS) break;
-      if (r.start > cursor) {
-        frag.appendChild(document.createTextNode(text.slice(cursor, r.start)));
+    while (i < hits.length && hits[i]!.start < seg.end) {
+      const hit = hits[i]!;
+      const localStart = Math.max(0, hit.start - seg.start);
+      const localEnd = Math.min(text.length, hit.end - seg.start);
+
+      if (localStart > cursor) {
+        frag.appendChild(document.createTextNode(text.slice(cursor, localStart)));
       }
       const mark = document.createElement('mark');
       mark.className = 'uv-find-hit';
-      mark.textContent = text.slice(r.start, r.end);
+      mark.textContent = text.slice(localStart, localEnd);
       frag.appendChild(mark);
       marks.push(mark);
-      cursor = r.end;
+      hitMarks[i]!.push(mark);
+      cursor = localEnd;
+
+      if (hit.end <= seg.end) {
+        i++;
+        hitIdx = i;
+      } else {
+        break;
+      }
     }
 
     if (cursor < text.length) {
       frag.appendChild(document.createTextNode(text.slice(cursor)));
     }
-    node.parentNode?.replaceChild(frag, node);
-    if (marks.length >= MAX_HITS) break;
+    seg.node.parentNode?.replaceChild(frag, seg.node);
   }
 
   const currentIdx = opts.currentIndex ?? 0;
-  const activeMark = marks[currentIdx];
-  if (activeMark) {
-    activeMark.classList.add('uv-find-current');
-    if (typeof activeMark.scrollIntoView === 'function') {
-      activeMark.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const currentHitMarks = hitMarks[currentIdx];
+  if (currentHitMarks && currentHitMarks.length > 0) {
+    for (const mark of currentHitMarks) {
+      mark.classList.add('uv-find-current');
+    }
+    const first = currentHitMarks[0]!;
+    if (typeof first.scrollIntoView === 'function') {
+      first.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }
 
   const clear = () => {
+    const parents = new Set<Node>();
     for (const mark of marks) {
       const parent = mark.parentNode;
       if (!parent) continue;
+      parents.add(parent);
       parent.replaceChild(document.createTextNode(mark.textContent ?? ''), mark);
+    }
+    for (const parent of parents) {
       parent.normalize();
     }
     marks.length = 0;
