@@ -187,6 +187,70 @@ describe("PptxViewer wave-c3 features", () => {
     expect(chartSvg!.textContent).toContain("180");
   });
 
+  it("renders 200,000-point scatter chart without call stack crash and caps rendered points", async () => {
+    const { ChartView } = await import("../../src/viewers/pptx/ChartView");
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const xValues = Array.from({ length: 200_000 }, (_, i) => i);
+    const values = Array.from({ length: 200_000 }, (_, i) => (i % 100) + 1);
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ChartView
+          chart={{
+            kind: "scatter",
+            grouping: "clustered",
+            categories: [],
+            series: [{ name: "Big", values, xValues, color: "#2563EB" }],
+          }}
+          width={400}
+          height={300}
+        />,
+      );
+    });
+    const circles = host.querySelectorAll("circle");
+    expect(circles.length).toBeGreaterThan(0);
+    expect(circles.length).toBeLessThanOrEqual(10_000);
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
+  it("uses parsed theme accent1..accent6 (and tint variations past 6) for pie slices without explicit color", async () => {
+    const { ChartView } = await import("../../src/viewers/pptx/ChartView");
+    const { createRoot } = await import("react-dom/client");
+    const { act } = await import("react");
+    const palette = ["#111111", "#222222", "#333333", "#444444", "#555555", "#666666"];
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        <ChartView
+          chart={{
+            kind: "pie",
+            grouping: "clustered",
+            categories: ["A", "B", "C", "D", "E", "F", "G"],
+            series: [{ name: "Pie", values: [10, 10, 10, 10, 10, 10, 10], color: "#111111" }],
+          }}
+          width={400}
+          height={300}
+          palette={palette}
+        />,
+      );
+    });
+    const fills = Array.from(host.querySelectorAll("path")).map((p) => p.getAttribute("fill"));
+    expect(fills[0]).toBe("#111111");
+    expect(fills[5]).toBe("#666666");
+    // 7th slice cycles back to accent1 with a tint variation, not DEFAULT_PALETTE
+    expect(fills[6]).toBeDefined();
+    expect(fills[6]).not.toBe("#2563EB");
+    expect(fills[6]).not.toBe("#111111");
+    await act(async () => root.unmount());
+    host.remove();
+  });
+
   it("opens presenter view via Alt+F5 showing current slide, next slide preview, notes, timer, and slide count", async () => {
     await renderDeck();
     await press("F5", { altKey: true });

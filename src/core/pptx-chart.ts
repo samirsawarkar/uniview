@@ -102,17 +102,31 @@ function readRichOrCachedText(el: Element | undefined): string | undefined {
   return v || undefined;
 }
 
+const MAX_POINTS_PER_SERIES = 10_000;
+const MAX_SERIES_PER_CHART = 100;
+
 function readPointsFromCache(cache: Element | undefined): string[] {
   if (!cache) return [];
-  const out: string[] = [];
+  const rawPtCount = numAttr(kid(cache, "ptCount"), "val");
+  const ptCount = rawPtCount !== undefined && Number.isFinite(rawPtCount) && rawPtCount >= 0
+    ? Math.min(Math.floor(rawPtCount), MAX_POINTS_PER_SERIES)
+    : undefined;
+  const sparse = new Map<number, string>();
   let seq = 0;
+  let maxIdx = -1;
   for (const pt of kids(cache, "pt")) {
     const idx = numAttr(pt, "idx") ?? seq;
-    out[idx] = kid(pt, "v")?.textContent ?? "";
     seq++;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_POINTS_PER_SERIES) continue;
+    if (ptCount !== undefined && idx >= ptCount) continue;
+    sparse.set(idx, kid(pt, "v")?.textContent ?? "");
+    if (idx > maxIdx) maxIdx = idx;
   }
-  for (let i = 0; i < out.length; i++) {
-    if (out[i] === undefined) out[i] = "";
+  const len = ptCount !== undefined ? ptCount : maxIdx + 1;
+  if (len <= 0) return [];
+  const out = new Array<string>(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = sparse.get(i) ?? "";
   }
   return out;
 }
@@ -222,7 +236,7 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
   if (plotChildren.some((c) => UNSUPPORTED_CHARTS.has(c.localName))) return undefined;
 
   const chartEls = plotChildren.filter((c) => SUPPORTED_CHARTS.has(c.localName));
-  if (!chartEls.length) return undefined;
+  if (chartEls.length !== 1) return undefined;
 
   const palette = opts.palette.length ? opts.palette : DEFAULT_PALETTE;
   const resolveColor = (spPr: Element | undefined) => opts.resolveColor?.(spPr) ?? fallbackSrgb(spPr);
@@ -241,9 +255,9 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
   for (const el of chartEls) {
     const elKind = chartKindOf(el);
     const elLabels = readDataLabels(kid(el, "dLbls")) ?? chartDataLabels;
-    const rawSeries = kids(el, "ser").sort(
-      (a, b) => (numAttr(kid(a, "order"), "val") ?? 0) - (numAttr(kid(b, "order"), "val") ?? 0),
-    );
+    const rawSeries = kids(el, "ser")
+      .sort((a, b) => (numAttr(kid(a, "order"), "val") ?? 0) - (numAttr(kid(b, "order"), "val") ?? 0))
+      .slice(0, MAX_SERIES_PER_CHART);
 
     for (const ser of rawSeries) {
       const idx = colorCursor++;

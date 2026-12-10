@@ -2,6 +2,19 @@ import type { CSSProperties } from "react";
 import type { ChartDataLabels, ChartModel } from "../../core/pptx-chart";
 
 const DEFAULT_PALETTE = ["#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
+const MAX_SCATTER_POINTS = 10_000;
+
+function sliceColor(i: number, palette: string[]): string {
+  const base = palette[i % palette.length]!;
+  const cycle = Math.floor(i / palette.length);
+  if (cycle === 0 || !/^#[0-9a-fA-F]{6}$/.test(base)) return base;
+  const factor = Math.min(0.75, cycle * 0.25);
+  const mix = cycle % 2 === 1 ? 255 : 0;
+  const r = Math.round(parseInt(base.slice(1, 3), 16) * (1 - factor) + mix * factor);
+  const g = Math.round(parseInt(base.slice(3, 5), 16) * (1 - factor) + mix * factor);
+  const b = Math.round(parseInt(base.slice(5, 7), 16) * (1 - factor) + mix * factor);
+  return `#${[r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+}
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -70,12 +83,15 @@ export function ChartView({
   width,
   height,
   style,
+  palette,
 }: {
   chart: ChartModel;
   width: number;
   height: number;
-  style: CSSProperties;
+  style?: CSSProperties;
+  palette?: string[];
 }) {
+  const activePalette = palette?.length ? palette : DEFAULT_PALETTE;
   const w = Math.max(width, 40);
   const h = Math.max(height, 40);
   const pad = 8;
@@ -86,11 +102,11 @@ export function ChartView({
   const legendItems = isPie
     ? chart.categories.map((c, i) => ({
         label: c || `Slice ${i + 1}`,
-        color: chart.series[0]?.sliceColors?.[i] ?? DEFAULT_PALETTE[i % DEFAULT_PALETTE.length]!,
+        color: chart.series[0]?.sliceColors?.[i] ?? sliceColor(i, activePalette),
       }))
     : chart.series.map((s, i) => ({
         label: s.name || `Series ${i + 1}`,
-        color: s.color || DEFAULT_PALETTE[i % DEFAULT_PALETTE.length]!,
+        color: s.color || activePalette[i % activePalette.length]!,
       }));
 
   const hasLegend = !!chart.legendPos && legendItems.length > 0;
@@ -174,7 +190,7 @@ export function ChartView({
           if (val <= 0) return null;
           const sweep = (val / total) * Math.PI * 2;
           const mid = angle + sweep / 2;
-          const color = ser.sliceColors?.[i] ?? DEFAULT_PALETTE[i % DEFAULT_PALETTE.length]!;
+          const color = ser.sliceColors?.[i] ?? sliceColor(i, activePalette);
           const end = angle + sweep;
           const isFull = sweep >= Math.PI * 2 - 0.0001;
           const el = isFull ? (
@@ -215,16 +231,22 @@ export function ChartView({
   };
 
   const renderScatter = () => {
-    const xs = chart.series.flatMap((s) => s.xValues ?? s.values.map((_, i) => i + 1));
-    const ys = chart.series.flatMap((s) => s.values);
-    const xScale = niceScale(
-      chart.catAxis?.min ?? Math.min(...xs, 0),
-      chart.catAxis?.max ?? Math.max(...xs, 1),
-    );
-    const yScale = niceScale(
-      chart.valAxis?.min ?? Math.min(...ys, 0),
-      chart.valAxis?.max ?? Math.max(...ys, 1),
-    );
+    let xMin = 0;
+    let xMax = 1;
+    let yMin = 0;
+    let yMax = 1;
+    for (const s of chart.series) {
+      for (let i = 0; i < s.values.length; i++) {
+        const x = s.xValues?.[i] ?? i + 1;
+        const y = s.values[i]!;
+        if (x < xMin) xMin = x;
+        if (x > xMax) xMax = x;
+        if (y < yMin) yMin = y;
+        if (y > yMax) yMax = y;
+      }
+    }
+    const xScale = niceScale(chart.catAxis?.min ?? xMin, chart.catAxis?.max ?? xMax);
+    const yScale = niceScale(chart.valAxis?.min ?? yMin, chart.valAxis?.max ?? yMax);
     const xToPx = (x: number) => plotX + ((x - xScale.min) / (xScale.max - xScale.min || 1)) * plotW;
     const yToPx = (y: number) => plotY + plotH - ((y - yScale.min) / (yScale.max - yScale.min || 1)) * plotH;
     const showLine = (chart.scatterStyle ?? "").includes("line") || (chart.scatterStyle ?? "").includes("smooth");
@@ -260,11 +282,18 @@ export function ChartView({
         <line x1={r2(plotX)} y1={r2(plotY)} x2={r2(plotX)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
         <line x1={r2(plotX)} y1={r2(plotY + plotH)} x2={r2(plotX + plotW)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
         {chart.series.map((s, si) => {
-          const pts = s.values.map((y, idx) => ({
-            x: xToPx(s.xValues?.[idx] ?? idx + 1),
-            y: yToPx(y),
-            rawY: y,
-          }));
+          const count = Math.min(s.values.length, MAX_SCATTER_POINTS);
+          const step = s.values.length > MAX_SCATTER_POINTS ? s.values.length / MAX_SCATTER_POINTS : 1;
+          const pts: { x: number; y: number; rawY: number }[] = new Array(count);
+          for (let k = 0; k < count; k++) {
+            const idx = Math.floor(k * step);
+            const y = s.values[idx]!;
+            pts[k] = {
+              x: xToPx(s.xValues?.[idx] ?? idx + 1),
+              y: yToPx(y),
+              rawY: y,
+            };
+          }
           const dl = s.dataLabels ?? chart.dataLabels;
           return (
             <g key={si}>

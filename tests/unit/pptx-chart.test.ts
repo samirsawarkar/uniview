@@ -176,4 +176,27 @@ describe("parsePptx chart integration", () => {
     const pres2 = parsePptx(makePptxWithChart(null));
     expect(pres2.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart")).toBeDefined();
   });
+
+  it("caps/ignores extreme idx=1000000000 and ptCount=1e9 without allocating a billion-slot array", () => {
+    const hugeIdxXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1000000000"><c:v>99</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const t0 = performance.now();
+    const chart1 = parseChartSpace(hugeIdxXml, { palette: defaultPalette });
+    expect(performance.now() - t0).toBeLessThan(500);
+    if (chart1) {
+      expect(chart1.series[0]?.values.length).toBeLessThanOrEqual(10_000);
+    }
+
+    const hugePtCountXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>10</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const pres = parsePptx(makePptxWithChart(hugePtCountXml));
+    const placeholder = pres.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
+    const chartEl = pres.slides[0]!.elements.find((e): e is ChartEl => e.type === "chart");
+    expect(placeholder || (chartEl && chartEl.chart.series[0]!.values.length <= 10_000)).toBeTruthy();
+  });
+
+  it("handles column-plus-line combo charts by either keeping labelled placeholder or preserving line series", () => {
+    const comboXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart><c:lineChart><c:ser><c:idx val="1"/><c:val><c:numLit><c:pt idx="0"><c:v>20</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart></c:plotArea></c:chart>`);
+    const pres = parsePptx(makePptxWithChart(comboXml));
+    const placeholder = pres.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
+    expect(placeholder).toBeDefined();
+  });
 });
