@@ -1,0 +1,89 @@
+.uv-find-bar {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 10px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  font: 13px/1.2 var(--font);
+}
+
+.uv-find-input {
+  width: 170px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+.uv-find-input:focus {
+  border-color: var(--accent);
+}
+
+.uv-find-count {
+  min-width: 56px;
+  padding: 0 6px;
+  color: var(--fg-2);
+  font-size: 12px;
+  text-align: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.uv-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font: 12px/1 var(--font);
+  cursor: pointer;
+}
+
+.uv-find-btn:hover:not(:disabled) {
+  background: var(--bg-2);
+}
+
+.uv-find-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.uv-find-btn[aria-pressed="true"] {
+  background: var(--bg-3);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.uv-find-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+mark.uv-find-hit {
+  background: #fde047;
+  color: #111827;
+  border-radius: 2px;
+}
+
+mark.uv-find-hit.uv-find-current {
+  background: #fb923c;
+  color: #111827;
+  outline: 2px solid var(--accent);
+}
