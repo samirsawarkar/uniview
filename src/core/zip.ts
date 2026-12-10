@@ -23,6 +23,8 @@ export const MAX_ENTRY_BYTES = 512 * 1024 * 1024;
 export const MAX_PACKAGE_BYTES = 1024 * 1024 * 1024;
 /** Most bytes UniView reads for a central directory; a larger one is refused rather than loaded. */
 const MAX_CD_BYTES = 64 * 1024 * 1024;
+/** Most central-directory entries UniView lists; a hostile archive cannot make the table parse millions. */
+export const MAX_ZIP_ENTRIES = 200_000;
 
 function asBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
@@ -53,6 +55,8 @@ export interface ZipListing {
   entries: ZipEntry[];
   /** Archive comment from the end-of-central-directory record, when present. */
   comment: string;
+  /** Records in the central directory when only the first MAX_ZIP_ENTRIES were listed. */
+  totalEntries?: number;
 }
 
 interface EocdInfo {
@@ -113,14 +117,15 @@ function zip64Values(v: DataView, at: number): { count: number; cdSize: number; 
 
 /**
  * Parse central-directory records. Each name appears once (the first entry wins), so duplicate
- * entries cannot be used to inflate the same budget twice.
+ * entries cannot be used to inflate the same budget twice. Stops at MAX_ZIP_ENTRIES.
  */
 function parseCentralDirectory(cd: Uint8Array, count: number): ZipEntry[] {
   const v = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
   const out: ZipEntry[] = [];
   const seen = new Set<string>();
   let p = 0;
-  for (let n = 0; n < count; n++) {
+  const limit = Math.min(count, MAX_ZIP_ENTRIES);
+  for (let n = 0; n < limit; n++) {
     if (p + 46 > cd.length || v.getUint32(p, true) !== 0x02014b50) throw new CorruptFileError("This archive's file list is damaged.");
     const flags = v.getUint16(p + 8, true);
     const method = v.getUint16(p + 10, true);
@@ -165,7 +170,11 @@ function listingOf(b: Uint8Array): ZipListing {
   let { count, cdSize, cdOffset } = info;
   if (info.zip64 !== null) ({ count, cdSize, cdOffset } = zip64Values(v, info.zip64));
   if (cdOffset + cdSize > b.length) throw new CorruptFileError("This archive is truncated: its file list lies past the end of the file.");
-  return { entries: parseCentralDirectory(b.subarray(cdOffset, cdOffset + cdSize), count), comment: info.comment };
+  return {
+    entries: parseCentralDirectory(b.subarray(cdOffset, cdOffset + cdSize), count),
+    comment: info.comment,
+    ...(count > MAX_ZIP_ENTRIES ? { totalEntries: count } : {}),
+  };
 }
 
 /** List entries from the central directory without inflating anything. */
@@ -210,7 +219,11 @@ export async function readZipListingFromSource(source: ZipRangeSource, signal?: 
     cdOffset >= tailStart
       ? tail.subarray(cdOffset - tailStart, cdOffset - tailStart + cdSize)
       : new Uint8Array(await source.readRange(cdOffset, cdOffset + cdSize, signal));
-  return { entries: parseCentralDirectory(cd, count), comment: info.comment };
+  return {
+    entries: parseCentralDirectory(cd, count),
+    comment: info.comment,
+    ...(count > MAX_ZIP_ENTRIES ? { totalEntries: count } : {}),
+  };
 }
 
 /** The compressed bytes of an entry, located through its local header. */
@@ -306,6 +319,27 @@ export async function readZipEntryFromSource(
   if (start + entry.compressedSize > source.size) throw new CorruptFileError(`"${entry.name}" is truncated in this archive.`);
   const data = new Uint8Array(await source.readRange(start, start + entry.compressedSize, signal));
   return inflateData(data, entry, budget, true).bytes!;
+}
+
+/** Read several entries by range under one shared budget, so one open cannot multiply the package limit. */
+export async function readZipEntriesFromSource(
+  source: ZipRangeSource,
+  entries: ZipEntry[],
+  budget = MAX_PACKAGE_BYTES,
+  signal?: AbortSignal,
+): Promise<Map<string, Uint8Array>> {
+  const out = new Map<string, Uint8Array>();
+  let used = 0;
+  for (const entry of entries) {
+    const remaining = budget - used;
+    if (remaining <= 0) {
+      throw new CorruptFileError(`This file expands to more than ${Math.round(budget / 1048576)} MB of content, so UniView stopped reading it.`);
+    }
+    const bytes = await readZipEntryFromSource(source, entry, Math.min(MAX_ENTRY_BYTES, remaining), signal);
+    used += bytes.length;
+    out.set(entry.name, bytes);
+  }
+  return out;
 }
 
 /**

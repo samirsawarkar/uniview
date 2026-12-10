@@ -4,7 +4,9 @@ import {
   dosDateTime,
   formatZipDate,
   listZip,
+  MAX_ZIP_ENTRIES,
   readZipEntries,
+  readZipEntriesFromSource,
   readZipEntryFromSource,
   readZipListing,
   readZipListingFromSource,
@@ -55,6 +57,49 @@ function withComment(zip: Uint8Array, comment: string): Uint8Array {
   out.set(zip);
   out.set(text, zip.length);
   new DataView(out.buffer).setUint16(eocd + 20, text.length, true);
+  return out;
+}
+
+/**
+ * A ZIP64 archive whose central directory holds one million distinct tiny records and no local
+ * entries: enough to prove the listing is capped before the table ever sees it.
+ */
+function millionEntryArchive(): Uint8Array {
+  const COUNT = 1_000_000;
+  const NAME_LEN = 6; // "000000" … "999999"
+  const CD_SIZE = COUNT * (46 + NAME_LEN);
+  const out = new Uint8Array(CD_SIZE + 56 + 20 + 22);
+  const v = new DataView(out.buffer);
+  let p = 0;
+  for (let i = 0; i < COUNT; i++) {
+    v.setUint32(p, 0x02014b50, true);
+    v.setUint16(p + 28, NAME_LEN, true);
+    let rest = i;
+    for (let k = NAME_LEN - 1; k >= 0; k--) {
+      out[p + 46 + k] = 48 + (rest % 10);
+      rest = Math.floor(rest / 10);
+    }
+    p += 46 + NAME_LEN;
+  }
+  // ZIP64 end record, then the locator and the saturated classic record.
+  v.setUint32(p, 0x06064b50, true);
+  v.setBigUint64(p + 4, 44n, true);
+  v.setUint16(p + 12, 45, true);
+  v.setUint16(p + 14, 45, true);
+  v.setBigUint64(p + 24, BigInt(COUNT), true);
+  v.setBigUint64(p + 32, BigInt(COUNT), true);
+  v.setBigUint64(p + 40, BigInt(CD_SIZE), true);
+  v.setBigUint64(p + 48, 0n, true);
+  const locator = p + 56;
+  v.setUint32(locator, 0x07064b50, true);
+  v.setBigUint64(locator + 8, BigInt(p), true);
+  v.setUint32(locator + 16, 1, true);
+  const eocd = locator + 20;
+  v.setUint32(eocd, 0x06054b50, true);
+  v.setUint16(eocd + 8, 0xffff, true);
+  v.setUint16(eocd + 10, 0xffff, true);
+  v.setUint32(eocd + 12, 0xffffffff, true);
+  v.setUint32(eocd + 16, 0xffffffff, true);
   return out;
 }
 
@@ -146,6 +191,25 @@ describe("zip", () => {
     const source = rangeSource(zip);
     const entry = (await readZipListingFromSource(source)).entries[0]!;
     await expect(readZipEntryFromSource(source, entry, 10)).rejects.toThrow(/expands to more than/);
+  });
+
+  it("reads several entries under one shared budget, so a multi-entry bomb stops", async () => {
+    const oneAndAHalf = new Uint8Array(1_500_000);
+    const zip = zipSync({ "a.bin": [oneAndAHalf, { level: 0 }], "b.bin": [oneAndAHalf, { level: 0 }] });
+    const source = rangeSource(zip);
+    const entries = (await readZipListingFromSource(source)).entries;
+    await expect(readZipEntriesFromSource(source, entries, 2 * 1024 * 1024)).rejects.toThrow(/expands to more than/);
+  });
+
+  it("caps a million-record central directory and reports how many records there are", async () => {
+    const source = rangeSource(millionEntryArchive());
+    const started = performance.now();
+    const listing = await readZipListingFromSource(source);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(listing.entries).toHaveLength(MAX_ZIP_ENTRIES);
+    expect(listing.totalEntries).toBe(1_000_000);
+    expect(listing.entries[0]!.name).toBe("000000");
+    expect(listing.entries.at(-1)!.name).toBe(String(MAX_ZIP_ENTRIES - 1).padStart(6, "0"));
   });
 
   it("reports a file too short to hold an end record", async () => {

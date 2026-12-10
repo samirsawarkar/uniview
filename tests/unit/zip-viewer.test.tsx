@@ -1,12 +1,42 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { strToU8, zipSync } from "fflate";
 import ZipViewer from "../../src/viewers/ZipViewer";
 import { detect } from "../../src/core/detect";
+import { MAX_PACKAGE_BYTES } from "../../src/core/zip";
 import type { Detection, FileSource } from "../../src/core/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const calls = vi.hoisted(() => ({ multiReads: [] as Array<{ count: number; budget: number | undefined }>, checkedReads: 0 }));
+
+vi.mock("../../src/core/zip", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/core/zip")>();
+  return {
+    ...actual,
+    readZipEntriesFromSource: (
+      source: Parameters<typeof actual.readZipEntriesFromSource>[0],
+      entries: Parameters<typeof actual.readZipEntriesFromSource>[1],
+      budget?: number,
+      signal?: AbortSignal,
+    ) => {
+      calls.multiReads.push({ count: entries.length, budget });
+      return actual.readZipEntriesFromSource(source, entries, budget, signal);
+    },
+  };
+});
+
+vi.mock("../../src/viewers/common", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/viewers/common")>();
+  return {
+    ...actual,
+    readAllChecked: (source: Parameters<typeof actual.readAllChecked>[0], signal: AbortSignal, limit?: number) => {
+      calls.checkedReads++;
+      return actual.readAllChecked(source, signal, limit);
+    },
+  };
+});
 
 const DETECTION: Detection = { kind: "zip", label: "ZIP archive", ext: "zip", by: "signature" };
 
@@ -149,6 +179,8 @@ describe("ZipViewer", () => {
     root = createRoot(container);
     opened = [];
     ready = false;
+    calls.multiReads.length = 0;
+    calls.checkedReads = 0;
   });
 
   afterEach(() => {
@@ -198,6 +230,25 @@ describe("ZipViewer", () => {
     expect(names()).toEqual(["empty", "docs", "root.txt", "img.png"]);
   });
 
+  it("lets Enter activate a sort header instead of opening the focused file", async () => {
+    const g = await render(rangeSource(sampleZip()));
+    act(() => g.focus());
+    key("End");
+    const size = container.querySelector<HTMLElement>('[data-sort="size"]')!;
+    act(() => size.focus());
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    act(() => {
+      size.dispatchEvent(enter);
+    });
+    // The button keeps its native activation; the grid must not swallow Enter.
+    expect(enter.defaultPrevented).toBe(false);
+    await tick();
+    expect(opened).toEqual([]);
+    // Browsers turn Enter on a button into a click, which sorts.
+    click(size);
+    expect(size.closest('[role="columnheader"]')!.getAttribute("aria-sort")).toBe("ascending");
+  });
+
   it("moves the selection with the keyboard and selects all with Ctrl+A", async () => {
     const g = await render(rangeSource(sampleZip()));
     act(() => g.focus());
@@ -228,6 +279,16 @@ describe("ZipViewer", () => {
     expect(new TextDecoder().decode(bytes)).toBe("alpha");
     key("Backspace");
     expect(names()).toEqual(["docs", "empty", "img.png", "root.txt"]);
+  });
+
+  it("reads several selected entries under one shared package budget", async () => {
+    const g = await render(rangeSource(sampleZip()));
+    act(() => g.focus());
+    key("a", { ctrlKey: true });
+    key("Enter");
+    await tick();
+    expect(opened.map((file) => file.name).sort()).toEqual(["img.png", "root.txt"]);
+    expect(calls.multiReads).toEqual([{ count: 2, budget: MAX_PACKAGE_BYTES }]);
   });
 
   it("multi-selects with Click, Ctrl+Click and Shift+Click", async () => {
@@ -280,6 +341,11 @@ describe("ZipViewer", () => {
     expect(info.textContent).toContain("6");
   });
 
+  it("shows the valid zero CRC of an empty file instead of hiding it", async () => {
+    await render(rangeSource(zipSync({ "zero.txt": new Uint8Array(0) })));
+    expect(rowNamed("zero.txt")!.textContent).toContain("00000000");
+  });
+
   it("lists a large archive lazily and virtualises the rows", async () => {
     const files: Record<string, [Uint8Array, { level: 0 }]> = {};
     for (let i = 0; i < 1000; i++) files[`f${String(i).padStart(4, "0")}.txt`] = [strToU8("x"), { level: 0 }];
@@ -298,9 +364,10 @@ describe("ZipViewer", () => {
     expect(rows().some((row) => row.textContent?.includes("padding.bin"))).toBe(true);
   });
 
-  it("falls back to a full read when the shell does not know the size", async () => {
+  it("falls back to a checked full read when the shell does not know the size", async () => {
     await render(fullSource(sampleZip()));
     expect(names()).toEqual(["docs", "empty", "img.png", "root.txt"]);
+    expect(calls.checkedReads).toBe(1);
   });
 
   it("opens a nested archive as another archive", async () => {

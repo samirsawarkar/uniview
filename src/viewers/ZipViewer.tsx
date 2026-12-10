@@ -2,15 +2,16 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEve
 import { formatBytes } from "../core/errors";
 import {
   formatZipDate,
+  MAX_PACKAGE_BYTES,
   readZipEntries,
-  readZipEntryFromSource,
+  readZipEntriesFromSource,
   readZipListing,
   readZipListingFromSource,
   type ZipEntry,
   type ZipListing,
 } from "../core/zip";
 import { memorySource } from "../shells/sources";
-import { Loading, Spacer, Toolbar, useLoad, useReady, useViewerBack } from "./common";
+import { Loading, readAllChecked, Spacer, Toolbar, useLoad, useReady, useViewerBack } from "./common";
 import type { ViewerProps } from "./types";
 import "./zip.css";
 
@@ -217,7 +218,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
 
   const data = useLoad<{ listing: ZipListing; bytes?: Uint8Array }>(async (signal) => {
     if (source.size >= 0) return { listing: await readZipListingFromSource(source, signal) };
-    const bytes = new Uint8Array(await source.readAll(signal));
+    const bytes = new Uint8Array(await readAllChecked(source, signal));
     return { listing: readZipListing(bytes), bytes };
   }, [source]);
   useReady(!!data, onReady);
@@ -368,14 +369,15 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
     }
     setError(null);
     try {
-      const out = [];
-      for (const entry of files) {
-        const bytes = data?.bytes
-          ? readZipEntries(data.bytes, (name) => name === entry.name).get(entry.name)
-          : await readZipEntryFromSource(source, entry);
+      const names = new Set(files.map((file) => file.name));
+      const found = data?.bytes
+        ? readZipEntries(data.bytes, (name) => names.has(name))
+        : await readZipEntriesFromSource(source, files, MAX_PACKAGE_BYTES);
+      const out = files.map((entry) => {
+        const bytes = found.get(entry.name);
         if (!bytes) throw new Error(`"${entry.name}" was not found in this archive.`);
-        out.push(memorySource(bytes, leafOf(entry.name)));
-      }
+        return memorySource(bytes, leafOf(entry.name));
+      });
       onOpen(out);
     } catch (err) {
       setError((err as Error).message);
@@ -394,11 +396,13 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
     if (!targets.length) return;
     setError(null);
     try {
-      for (const row of targets) {
-        const entry = row.entry!;
-        const bytes = data?.bytes
-          ? readZipEntries(data.bytes, (name) => name === entry.name).get(entry.name)
-          : await readZipEntryFromSource(source, entry);
+      const files = targets.map((row) => row.entry!);
+      const names = new Set(files.map((file) => file.name));
+      const found = data?.bytes
+        ? readZipEntries(data.bytes, (name) => names.has(name))
+        : await readZipEntriesFromSource(source, files, MAX_PACKAGE_BYTES);
+      for (const entry of files) {
+        const bytes = found.get(entry.name);
         if (!bytes) throw new Error(`"${entry.name}" was not found in this archive.`);
         download(leafOf(entry.name), bytes);
       }
@@ -476,10 +480,14 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
         event.preventDefault();
         step(-PAGE_ROWS);
         break;
-      case "Enter":
+      case "Enter": {
+        // Enter on a sort-header button belongs to the button, not to the row under the cursor.
+        const target = event.target as HTMLElement;
+        if (target !== event.currentTarget && !target.closest('[role="row"][aria-rowindex]')) break;
         event.preventDefault();
         void openSelection();
         break;
+      }
       case "Backspace":
         event.preventDefault();
         up();
@@ -675,6 +683,11 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
               {error}
             </div>
           )}
+          {data.listing.totalEntries !== undefined && (
+            <div className="banner" role="status">
+              Showing the first {(entries?.length ?? 0).toLocaleString()} of {data.listing.totalEntries.toLocaleString()} entries.
+            </div>
+          )}
           {showInfo && (
             <div className="uv-zip-info" data-testid="zip-info">
               <span>Entries</span>
@@ -751,7 +764,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
                       {formatZipDate(row.modified)}
                     </div>
                     <div role="gridcell" className="uv-zip-cell uv-zip-num uv-zip-crc uv-zip-col-crc">
-                      {row.isDir || !row.crc ? "" : formatCrc(row.crc)}
+                      {row.isDir ? "" : formatCrc(row.crc)}
                     </div>
                   </div>
                 );
