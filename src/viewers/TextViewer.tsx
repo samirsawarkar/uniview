@@ -9,7 +9,7 @@ import type { ViewerProps } from "./types";
 import { encodingLabel, TEXT_ENCODINGS, type LineEnding } from "./text/lines";
 import { TextSession } from "./text/text-session";
 import type { FindHit, LineText } from "./text/text-engine";
-import { MAX_SCROLL_PX, ROW_HEIGHT, VirtualText } from "./text/VirtualText";
+import { MAX_LINE_CHARS, MAX_SCROLL_PX, ROW_HEIGHT, VirtualText } from "./text/VirtualText";
 import "./text/text.css";
 
 export { TEXT_CHUNK } from "./text/text-engine";
@@ -39,6 +39,8 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
   const [capped, setCapped] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [lines, setLines] = useState<Map<number, LineText>>(() => new Map());
+  const [segments, setSegments] = useState<Map<number, LineText>>(() => new Map());
+  const [segmentStarts, setSegmentStarts] = useState<Map<number, number>>(() => new Map());
   const [sessionKey, setSessionKey] = useState(0);
   const [wrap, setWrap] = useState(() => total <= 1024 * 1024 && !language);
   const [numbers, setNumbers] = useState(true);
@@ -59,8 +61,10 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
   const generationRef = useRef(0);
   const rafRef = useRef(0);
   const lineCountRef = useRef(0);
+  const segmentStartRef = useRef(segmentStarts);
 
   lineCountRef.current = lineCount;
+  segmentStartRef.current = segmentStarts;
 
   const zoom = zoomRef.current;
   const wrapRows = wrap
@@ -80,6 +84,8 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
     setBytesIndexed(0);
     setLineCount(0);
     setLines(new Map());
+    setSegments(new Map());
+    setSegmentStarts(new Map());
     setBinary(false);
     setGuessed(false);
     setEol(null);
@@ -191,7 +197,47 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
     return () => {
       cancelled = true;
     };
-  }, [sessionKey, topLine, lineCount, viewportRows, wrap]);
+  }, [sessionKey, topLine, lineCount, viewportRows, wrap, indexing]);
+
+  // Fetch each paged long-line segment; the viewport rows still come from `getLines`.
+  useEffect(() => {
+    const session = sessionRef.current;
+    if (!session || segmentStarts.size === 0) return;
+    let cancelled = false;
+    for (const [line, offset] of segmentStarts) {
+      void session.getLineSegment(line, offset).then(
+        (segment) => {
+          if (cancelled || !segment || segmentStartRef.current.get(line) !== offset) return;
+          setSegments((previous) => {
+            const next = new Map(previous);
+            next.set(line, segment);
+            return next;
+          });
+        },
+        (next) => {
+          if (!cancelled) setError(next);
+        },
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionKey, segmentStarts]);
+
+  const pageSegment = useCallback((line: number, offset: number) => {
+    setSegmentStarts((previous) => {
+      const next = new Map(previous);
+      if (offset > 0) next.set(line, offset);
+      else next.delete(line);
+      return next;
+    });
+    setSegments((previous) => {
+      if (!previous.has(line)) return previous;
+      const next = new Map(previous);
+      next.delete(line);
+      return next;
+    });
+  }, []);
 
   const scrollToLine = (line: number) => {
     const count = Math.max(1, lineCountRef.current);
@@ -232,11 +278,29 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, scaled, wrap, wrapRows, zoom, lineCount, viewport, maxScroll, lastTopLine]);
 
-  // Put the current match into view once a batch of hits has arrived.
+  // Put the current match into view once a batch of hits has arrived; a hit beyond the first
+  // segment pages that long line to the segment that contains it.
   useEffect(() => {
     if (!findOpen || findBusy || findHits.length === 0) return;
     const hit = findHits[Math.min(findIndex, findHits.length - 1)];
-    if (hit) scrollToLine(hit.line + 1);
+    if (!hit) return;
+    const start = hit.col - 1;
+    const offset = start >= MAX_LINE_CHARS ? Math.floor(start / MAX_LINE_CHARS) * MAX_LINE_CHARS : 0;
+    setSegmentStarts((previous) => {
+      if ((previous.get(hit.line) ?? 0) === offset) return previous;
+      const next = new Map(previous);
+      if (offset > 0) next.set(hit.line, offset);
+      else next.delete(hit.line);
+      return next;
+    });
+    setSegments((previous) => {
+      const current = previous.get(hit.line);
+      if (!current || current.offset === offset) return previous;
+      const next = new Map(previous);
+      next.delete(hit.line);
+      return next;
+    });
+    scrollToLine(hit.line + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findOpen, findBusy, findIndex, findHits]);
 
@@ -378,6 +442,7 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
             <VirtualText
               lineCount={lineCount}
               lines={lines}
+              segments={segments}
               hits={findOpen ? findHits : NO_HITS}
               currentHit={findIndex}
               zoom={nextZoom}
@@ -389,6 +454,7 @@ export default function TextViewer({ source, detection, onReady, onFallback, act
               bodyHeight={bodyHeight}
               scaled={scaled}
               viewportRows={viewportRows}
+              onSegment={pageSegment}
             />
           );
         }}

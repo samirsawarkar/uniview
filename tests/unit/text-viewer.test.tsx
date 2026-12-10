@@ -13,6 +13,8 @@ import {
   TEXT_ENCODINGS,
 } from "../../src/viewers/text/lines";
 import { MAX_LINE_CHARS, MAX_SCROLL_PX } from "../../src/viewers/text/VirtualText";
+import { TextEngine, type FindHit } from "../../src/viewers/text/text-engine";
+import { createTextIndexHandler, type WorkerResponse } from "../../src/viewers/text/text-index.worker";
 import type { Detection, FileSource, FormatKind } from "../../src/core/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -209,6 +211,39 @@ function statusLine(status: string): number {
   return match ? Number(match[1]) : 0;
 }
 
+async function findInBytes(
+  bytes: Uint8Array,
+  query: string,
+  encoding?: string,
+  opts: { caseSensitive?: boolean; wholeWord?: boolean } = {},
+): Promise<FindHit[]> {
+  const engine = new TextEngine(async (start, end) => bytes.slice(start, end), bytes.length, encoding);
+  const hits: FindHit[] = [];
+  await engine.find(query, opts, (batch) => hits.push(...batch), () => false);
+  engine.dispose();
+  return hits;
+}
+
+function utf16Bytes(text: string, littleEndian: boolean): Uint8Array {
+  const bytes = new Uint8Array(text.length * 2);
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    bytes[i * 2] = littleEndian ? code & 0xff : code >> 8;
+    bytes[i * 2 + 1] = littleEndian ? code >> 8 : code & 0xff;
+  }
+  return bytes;
+}
+
+async function unmount(view: { container: HTMLElement }): Promise<void> {
+  const index = views.findIndex((entry) => entry.container === view.container);
+  if (index === -1) return;
+  const [entry] = views.splice(index, 1);
+  await act(async () => {
+    entry?.root.unmount();
+  });
+  view.container.remove();
+}
+
 afterEach(async () => {
   while (views.length > 0) {
     const view = views.pop();
@@ -274,6 +309,40 @@ describe("text helpers", () => {
     ]) {
       expect(values).toContain(enc);
     }
+  });
+});
+
+describe("TextEngine chunk seams", () => {
+  it("reports the exact line and column of a hit that spans a chunk seam", async () => {
+    const text = "x".repeat(TEXT_CHUNK - 2) + "NEEDLE\n";
+    const hits = await findInBytes(new TextEncoder().encode(text), "NEEDLE");
+    expect(hits).toEqual([{ line: 0, col: TEXT_CHUNK - 1, length: 6 }]);
+  });
+
+  it("does not double count a newline carried across a chunk seam", async () => {
+    const text = "x".repeat(TEXT_CHUNK - 1) + "\n" + "alpha\nbefore NEEDLE\n";
+    const hits = await findInBytes(new TextEncoder().encode(text), "NEEDLE");
+    expect(hits).toEqual([{ line: 2, col: 8, length: 6 }]);
+  });
+
+  it("counts a CRLF pair split across a chunk seam once", async () => {
+    const text = "x".repeat(TEXT_CHUNK - 1) + "\r\nalpha\r\nbefore NEEDLE\r\n";
+    const hits = await findInBytes(new TextEncoder().encode(text), "NEEDLE");
+    expect(hits).toEqual([{ line: 2, col: 8, length: 6 }]);
+  });
+
+  it("finds a surrogate pair split across a chunk seam in UTF-16 LE", async () => {
+    const units = (TEXT_CHUNK - 2) / 2;
+    const text = "x".repeat(units) + "\u{1F600}NEEDLE\n";
+    const hits = await findInBytes(utf16Bytes(text, true), "\u{1F600}NEEDLE", "utf-16le");
+    expect(hits).toEqual([{ line: 0, col: units + 1, length: 8 }]);
+  });
+
+  it("finds a surrogate pair split across a chunk seam in UTF-16 BE", async () => {
+    const units = (TEXT_CHUNK - 2) / 2;
+    const text = "x".repeat(units) + "\u{1F600}NEEDLE\n";
+    const hits = await findInBytes(utf16Bytes(text, false), "\u{1F600}NEEDLE", "utf-16be");
+    expect(hits).toEqual([{ line: 0, col: units + 1, length: 8 }]);
   });
 });
 
@@ -429,9 +498,46 @@ describe("TextViewer", () => {
 
     expect(view.rows()).toBe(1);
     const text = view.content()?.textContent ?? "";
-    expect(text).toContain("line continues");
-    expect(text.length).toBeLessThan(MAX_LINE_CHARS + 100);
+    expect(text).toContain("Showing chars 1\u201310,000 of 20,971,520");
+    expect(text.length).toBeLessThan(MAX_LINE_CHARS + 150);
   }, 30_000);
+
+  it("pages a 20 MB single line and opens the segment containing a find hit at char 15,000,000", async () => {
+    const size = 20 * 1024 * 1024;
+    const needleAt = 15_000_000;
+    const text = "a".repeat(needleAt) + "needle" + "a".repeat(size - needleAt - 6);
+    const view = await mount(textSource("one-line.txt", text));
+
+    await waitFor(() => view.status().includes("20 MB") && !view.status().includes("Indexing"), 20_000);
+    expect(view.rows()).toBe(1);
+
+    const next = view.container.querySelector('button[aria-label="Next segment"]') as HTMLButtonElement | null;
+    expect(next).not.toBeNull();
+    act(() => next?.click());
+    await waitFor(
+      () => (view.content()?.textContent ?? "").includes("Showing chars 10,001\u201320,000"),
+      5_000,
+    );
+
+    const prev = view.container.querySelector('button[aria-label="Previous segment"]') as HTMLButtonElement | null;
+    act(() => prev?.click());
+    await waitFor(
+      () => (view.content()?.textContent ?? "").includes("Showing chars 1\u201310,000"),
+      5_000,
+    );
+
+    await openFind(view.container, "needle");
+    await waitFor(() => findCount(view.container) === "1 of 1", 20_000);
+    await waitFor(
+      () => (view.content()?.textContent ?? "").includes("Showing chars 15,000,001\u201315,010,000"),
+      5_000,
+    );
+
+    const mark = view.container.querySelector("mark.uv-find-hit");
+    expect(mark?.textContent).toBe("needle");
+    expect(view.container.querySelector("mark.uv-find-current")).not.toBeNull();
+    expect((view.content()?.textContent ?? "").length).toBeLessThan(MAX_LINE_CHARS + 150);
+  }, 60_000);
 
   it("keeps the DOM bounded when wrap is toggled on a large file", async () => {
     const size = 5 * 1024 * 1024;
@@ -587,5 +693,92 @@ describe("TextViewer", () => {
     const view = await mount(textSource("a.js", "const x = 1;\n"), JS_DETECTION);
 
     expect(view.container.querySelector(".hljs-keyword")?.textContent).toBe("const");
+  });
+});
+
+describe("text index worker", () => {
+  it("stops find A when find B starts", async () => {
+    const size = 9 * TEXT_CHUNK;
+    const needle = "needle-at-the-end";
+    const bytes = new Uint8Array(size).fill(0x61);
+    bytes.set(new TextEncoder().encode(needle), size - needle.length);
+
+    const posted: WorkerResponse[] = [];
+    const reads: Array<{ id: number; start: number; end: number }> = [];
+    const handler = createTextIndexHandler((message) => {
+      posted.push(message);
+      if (message.type === "read") reads.push(message);
+    });
+    const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const reply = (request: { id: number; start: number; end: number }) => {
+      handler({ type: "read-result", id: request.id, buffer: bytes.slice(request.start, request.end).buffer });
+    };
+    const pump = async (rounds: number) => {
+      for (let i = 0; i < rounds; i++) {
+        const request = reads.shift();
+        if (request) reply(request);
+        await settle();
+      }
+    };
+
+    handler({ type: "start", size });
+    await pump(50);
+    expect(posted.some((message) => message.type === "ready")).toBe(true);
+
+    handler({ type: "find", id: 1, query: needle, opts: {} });
+    await settle();
+    const stalled = reads.shift();
+    expect(stalled).toBeDefined();
+
+    handler({ type: "find", id: 2, query: needle, opts: {} });
+    await settle();
+    expect(reads.length).toBe(1);
+
+    if (stalled) reply(stalled);
+    await pump(100);
+
+    const stale = posted.filter(
+      (message) => (message.type === "hits" || message.type === "find-done") && message.findId === 1,
+    );
+    expect(stale).toEqual([]);
+    expect(
+      posted.some(
+        (message) =>
+          message.type === "hits" &&
+          message.findId === 2 &&
+          message.hits[0]?.line === 0 &&
+          message.hits[0]?.col === size - needle.length + 1,
+      ),
+    ).toBe(true);
+    expect(posted.some((message) => message.type === "find-done" && message.findId === 2 && message.count === 1)).toBe(
+      true,
+    );
+  }, 60_000);
+
+  it("terminates the worker when the viewer unmounts", async () => {
+    class FakeWorker {
+      static instances: FakeWorker[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onerror: ((event: ErrorEvent) => void) | null = null;
+      terminated = false;
+      constructor(_url: URL, _options?: WorkerOptions) {
+        FakeWorker.instances.push(this);
+      }
+      postMessage(): void {}
+      terminate(): void {
+        this.terminated = true;
+      }
+    }
+
+    const original = (globalThis as { Worker?: typeof Worker }).Worker;
+    (globalThis as { Worker?: typeof Worker }).Worker = FakeWorker as unknown as typeof Worker;
+    try {
+      const view = await mount(textSource("worker.txt", "hello"));
+      expect(FakeWorker.instances).toHaveLength(1);
+      await unmount(view);
+      expect(FakeWorker.instances[0]?.terminated).toBe(true);
+    } finally {
+      (globalThis as { Worker?: typeof Worker }).Worker = original;
+    }
   });
 });

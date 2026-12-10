@@ -38,6 +38,10 @@ export interface LineText {
   text: string;
   /** The line was cut at MAX_LINE_CHARS or at the fetched byte budget. */
   truncated: boolean;
+  /** Character offset of this text within the line (long lines only). */
+  offset?: number;
+  /** Total characters in the line, excluding the terminator (long lines only). */
+  total?: number;
 }
 
 /** A match as the worker found it: 0-based line, 1-based character column. */
@@ -68,6 +72,7 @@ export class TextEngine {
   private binary = false;
   private chunks = new Map<number, Uint8Array>();
   private decoded = new Map<number, LineText>();
+  private lineChars = new Map<number, number>();
   private complete = false;
   private disposed = false;
 
@@ -169,7 +174,10 @@ export class TextEngine {
         text = text.slice(0, MAX_LINE_CHARS);
         truncated = true;
       }
-      const item = { text, truncated };
+      const item: LineText = truncated
+        ? { text, truncated, offset: 0, total: await this.lineTotal(line, start, end) }
+        : { text, truncated };
+      if (this.disposed) break;
       // Cache only lines whose byte range is final; the last line grows while indexing.
       if (this.complete || line + 1 < this.lineCount) {
         this.decoded.set(line, item);
@@ -181,6 +189,64 @@ export class TextEngine {
       out.push(item);
     }
     return out;
+  }
+
+  /** A bounded segment of one long line, addressed by character offset. */
+  async getLineSegment(line: number, offset: number): Promise<LineText | null> {
+    if (line < 0 || line >= this.lineCount) return null;
+    const start = this.starts[line];
+    if (start === undefined) return null;
+    const from = Math.max(0, offset);
+    const window = await this.lineWindow(start, this.lineEnd(line), from);
+    if (this.disposed) return null;
+    return {
+      text: window.text,
+      offset: from,
+      total: window.total,
+      truncated: from + window.text.length < window.total,
+    };
+  }
+
+  private async lineTotal(line: number, start: number, end: number): Promise<number> {
+    const cached = this.lineChars.get(line);
+    if (cached !== undefined) return cached;
+    const { total } = await this.lineWindow(start, end, 0);
+    if (this.complete || line + 1 < this.lineCount) this.lineChars.set(line, total);
+    return total;
+  }
+
+  /**
+   * Streams one line, keeping only the MAX_LINE_CHARS window at `offset` and counting its characters.
+   * A 20 MB line costs one pass of bounded chunks, not a 20 MB string.
+   */
+  private async lineWindow(start: number, end: number, offset: number): Promise<{ text: string; total: number }> {
+    const decoder = new TextDecoder(this.encoding);
+    let chars = 0;
+    let text = "";
+    let tail = "";
+    let at = start;
+
+    const take = (decoded: string): void => {
+      if (text.length < MAX_LINE_CHARS) {
+        const from = Math.max(0, offset - chars);
+        if (from < decoded.length) text += decoded.slice(from, from + (MAX_LINE_CHARS - text.length));
+      }
+      chars += decoded.length;
+      tail = (tail + decoded).slice(-2);
+    };
+
+    while (at < end && !this.disposed) {
+      const stop = Math.min(end, at + TEXT_CHUNK);
+      const bytes = await this.range(at, stop);
+      if (bytes.length === 0) break;
+      take(decoder.decode(bytes, { stream: true }));
+      at += bytes.length;
+    }
+    take(decoder.decode());
+    const eol = tail.endsWith("\r\n") ? 2 : tail.endsWith("\n") || tail.endsWith("\r") ? 1 : 0;
+    const total = Math.max(0, chars - eol);
+    if (offset + text.length > total) text = text.slice(0, Math.max(0, total - offset));
+    return { text, total };
   }
 
   /**
@@ -199,9 +265,12 @@ export class TextEngine {
     const decoder = new TextDecoder(this.encoding);
     const overlap = needle.length + 1;
     let carry = "";
+    // Absolute character offset of buf[0]; carry text starts before `base` of the decoded chunk.
     let base = 0;
     let line = 0;
     let lineStart = 0;
+    // Absolute offset already scanned for newlines; the carry is never counted twice.
+    let countedThrough = 0;
     let lastStart = -1;
     let count = 0;
     let truncated = false;
@@ -210,13 +279,29 @@ export class TextEngine {
       if (this.disposed || cancelled()) return { count, truncated: false };
       const chunk = await this.readChunk(k);
       if (!chunk) break;
+      // A newer find may have started while this one waited on a read; stop before scanning it.
+      if (this.disposed || cancelled()) return { count, truncated: false };
       const eof = this.size >= 0 ? k * TEXT_CHUNK + chunk.length >= this.size : this.ended;
       const decoded = decoder.decode(chunk, { stream: !eof });
       const buf = carry + decoded;
       const hay = opts.caseSensitive ? buf : buf.toLowerCase();
       const batch: FindHit[] = [];
-      let scanPos = 0;
-      let searchPos = 0;
+
+      const countNewlines = (limit: number): void => {
+        const from = Math.max(0, countedThrough - base);
+        const to = Math.min(buf.length, limit - base);
+        for (let i = from; i < to; i++) {
+          if (buf.charCodeAt(i) === 10) {
+            line++;
+            lineStart = base + i + 1;
+          }
+        }
+        countedThrough = base + Math.max(from, to);
+      };
+
+      // Hits starting before this were fully scannable from the carried text; rescanning them
+      // would either duplicate them or re-test a whole-word boundary without its previous char.
+      let searchPos = Math.max(0, carry.length - needle.length);
 
       while (searchPos + needle.length <= hay.length) {
         const idx = hay.indexOf(needle, searchPos);
@@ -226,13 +311,7 @@ export class TextEngine {
         const abs = base + idx;
         if (abs <= lastStart) continue;
 
-        while (true) {
-          const nl = buf.indexOf("\n", scanPos);
-          if (nl === -1 || nl >= idx) break;
-          line++;
-          lineStart = base + nl + 1;
-          scanPos = nl + 1;
-        }
+        countNewlines(abs);
 
         if (opts.wholeWord) {
           const prev = idx > 0 ? (buf[idx - 1] ?? "") : "";
@@ -254,16 +333,11 @@ export class TextEngine {
       if (batch.length > 0) emit(batch);
       if (truncated || this.disposed || cancelled()) return { count, truncated };
 
-      while (true) {
-        const nl = buf.indexOf("\n", scanPos);
-        if (nl === -1 || nl >= decoded.length) break;
-        line++;
-        lineStart = base + nl + 1;
-        scanPos = nl + 1;
-      }
+      countNewlines(base + buf.length);
       if (eof) break;
-      base += decoded.length;
-      carry = buf.length > overlap ? buf.slice(buf.length - overlap) : buf;
+      const keep = Math.min(overlap, buf.length);
+      carry = buf.slice(buf.length - keep);
+      base += buf.length - keep;
     }
 
     return { count, truncated };
@@ -278,9 +352,7 @@ export class TextEngine {
   /** The line's byte end; while indexing, the last line stops at the scanned bytes. */
   private lineEnd(line: number): number {
     const next = line + 1 < this.lineCount ? this.starts[line + 1] : undefined;
-    if (next !== undefined) return next;
-    const fileEnd = this.size >= 0 ? this.size : this.indexedBytes;
-    return Math.min(fileEnd, this.indexedBytes);
+    return next ?? this.indexedBytes;
   }
 
   private scan(bytes: Uint8Array, base: number): void {

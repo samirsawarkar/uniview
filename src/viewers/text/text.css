@@ -59,6 +59,29 @@
   font-style: italic;
 }
 
+.uv-text-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+.uv-text-seg button {
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bg-2);
+  color: var(--fg);
+  font: 11px/14px var(--mono);
+  cursor: pointer;
+}
+
+.uv-text-seg button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .text-viewer .code {
   tab-size: 4;
 }

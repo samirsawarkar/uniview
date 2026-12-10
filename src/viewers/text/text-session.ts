@@ -26,6 +26,8 @@ export class TextSession {
   private engine: TextEngine | null = null;
   private nextLines = 0;
   private lineWaiter = new Map<number, { resolve: (lines: LineText[]) => void }>();
+  private nextSegment = 0;
+  private segmentWaiter = new Map<number, { resolve: (line: LineText | null) => void }>();
   private findId = 0;
   private disposed = false;
 
@@ -73,6 +75,16 @@ export class TextSession {
     });
   }
 
+  async getLineSegment(line: number, offset: number): Promise<LineText | null> {
+    if (this.engine) return this.engine.getLineSegment(line, offset);
+    if (!this.worker || this.disposed) return null;
+    const id = ++this.nextSegment;
+    return new Promise((resolve) => {
+      this.segmentWaiter.set(id, { resolve });
+      this.post({ type: "segment", id, line, offset });
+    });
+  }
+
   find(query: string, opts: FindOptions): void {
     const id = ++this.findId;
     if (this.engine) {
@@ -111,6 +123,8 @@ export class TextSession {
     this.engine = null;
     for (const waiter of this.lineWaiter.values()) waiter.resolve([]);
     this.lineWaiter.clear();
+    for (const waiter of this.segmentWaiter.values()) waiter.resolve(null);
+    this.segmentWaiter.clear();
   }
 
   private async readInline(start: number, end: number): Promise<Uint8Array> {
@@ -152,6 +166,13 @@ export class TextSession {
         if (!waiter) return;
         this.lineWaiter.delete(msg.id);
         waiter.resolve(msg.lines);
+        return;
+      }
+      case "segment": {
+        const waiter = this.segmentWaiter.get(msg.id);
+        if (!waiter) return;
+        this.segmentWaiter.delete(msg.id);
+        waiter.resolve(msg.line);
         return;
       }
       case "hits":
