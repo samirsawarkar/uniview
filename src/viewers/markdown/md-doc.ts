@@ -1,7 +1,9 @@
 /**
  * Markdown reading-view helpers: GitHub heading slugs, front matter, footnotes,
- * code-fence chrome, and remembered view state. No React, no markdown parser.
+ * code-fence chrome, and remembered view state. No React.
  */
+
+import { marked } from "marked";
 
 export interface MdHeading {
   level: number;
@@ -166,9 +168,16 @@ export function splitFrontMatter(text: string): { entries: FrontMatterEntry[]; r
 }
 
 const FENCE_LINE = /^\s*(?:```|~~~)/;
+const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
-/** First alternative wins: a backtick span is swallowed before any reference inside it is seen. */
-const INLINE_CODE_OR_REF = /(`+)[\s\S]*?\1|\[\^([^\]\s]+)\]/g;
+/** Raw source of every code block and code span, in document order. */
+function codeSources(md: string): string[] {
+  const sources: string[] = [];
+  marked.walkTokens(marked.lexer(md), (token) => {
+    if (token.type === "code" || token.type === "codespan") sources.push(token.raw);
+  });
+  return sources;
+}
 
 /**
  * Turn `[^id]` references into numbered superscript links and drop their definitions.
@@ -195,32 +204,33 @@ export function extractFootnotes(text: string): { body: string; notes: Footnote[
 
   const notes: Footnote[] = [];
   const byId = new Map<string, Footnote>();
-  inFence = false;
-  const body = kept
-    .map((line) => {
-      if (FENCE_LINE.test(line)) {
-        inFence = !inFence;
-        return line;
+  const replaceRefs = (chunk: string): string =>
+    chunk.replace(FOOTNOTE_REF, (whole: string, id: string) => {
+      const definition = definitions.get(id);
+      if (definition === undefined) return whole;
+      let note = byId.get(id);
+      if (!note) {
+        note = { id, n: notes.length + 1, text: definition, backrefs: [] };
+        byId.set(id, note);
+        notes.push(note);
       }
-      if (inFence) return line;
-      // A code span is matched as a whole by the first alternative, so `[^id]` inside it stays literal.
-      return line.replace(INLINE_CODE_OR_REF, (whole: string, ticks: string | undefined, id: string | undefined) => {
-        if (ticks || !id) return whole;
-        const definition = definitions.get(id);
-        if (definition === undefined) return whole;
-        let note = byId.get(id);
-        if (!note) {
-          note = { id, n: notes.length + 1, text: definition, backrefs: [] };
-          byId.set(id, note);
-          notes.push(note);
-        }
-        // Each reference gets its own id (fnref-1, fnref-1-2, ...) so every backlink lands on it.
-        const refId = note.backrefs.length === 0 ? `fnref-${note.n}` : `fnref-${note.n}-${note.backrefs.length + 1}`;
-        note.backrefs.push(refId);
-        return `<sup class="md-fn-ref"><a href="#fn-${id}" id="${refId}">${note.n}</a></sup>`;
-      });
-    })
-    .join("\n");
+      // Each reference gets its own id (fnref-1, fnref-1-2, ...) so every backlink lands on it.
+      const refId = note.backrefs.length === 0 ? `fnref-${note.n}` : `fnref-${note.n}-${note.backrefs.length + 1}`;
+      note.backrefs.push(refId);
+      return `<sup class="md-fn-ref"><a href="#fn-${id}" id="${refId}">${note.n}</a></sup>`;
+    });
+
+  // Tokens carry exact source text, so every fenced, indented and multiline-span code region stays literal.
+  const source = kept.join("\n");
+  let body = "";
+  let cursor = 0;
+  for (const raw of codeSources(source)) {
+    const at = source.indexOf(raw, cursor);
+    if (at < 0) continue;
+    body += replaceRefs(source.slice(cursor, at)) + raw;
+    cursor = at + raw.length;
+  }
+  body += replaceRefs(source.slice(cursor));
   return { body, notes };
 }
 

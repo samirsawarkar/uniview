@@ -179,6 +179,28 @@ describe("markdown helpers", () => {
     expect(notes[0]?.backrefs).toEqual(["fnref-1", "fnref-1-2", "fnref-1-3"]);
   });
 
+  it("extractFootnotes leaves [^id] inside multiline spans and indented/fenced code alone", () => {
+    const md = [
+      "Prose `a[^n]",
+      "b[^n]` and[^n].",
+      "",
+      "    indented [^n]",
+      "",
+      "~~~md",
+      "fenced [^n]",
+      "~~~",
+      "",
+      "[^n]: the note",
+    ].join("\n");
+    const { body, notes } = extractFootnotes(md);
+
+    expect(body).toContain("`a[^n]\nb[^n]`");
+    expect(body).toContain("    indented [^n]");
+    expect(body).toContain("fenced [^n]");
+    expect((body.match(/<sup class="md-fn-ref">/g) ?? []).length).toBe(1);
+    expect(notes[0]?.backrefs).toEqual(["fnref-1"]);
+  });
+
   it("splitFrontMatter keeps YAML lists, block scalars and indented continuations", () => {
     const { entries } = splitFrontMatter(
       [
@@ -476,6 +498,30 @@ describe("MarkdownViewer", () => {
     expect(note?.textContent).toContain("Footnote");
     expect(note?.querySelector("em")?.textContent).toBe("body");
     expect(note?.querySelector("a.md-fn-back")?.getAttribute("href")).toBe("#fnref-1");
+    view.unmount();
+  });
+
+  it("shows [^id] literally inside multiline spans and indented/fenced code", async () => {
+    const view = await renderViewer(
+      [
+        "Prose `a[^n]",
+        "b[^n]` and[^n].",
+        "",
+        "    indented [^n]",
+        "",
+        "~~~md",
+        "fenced [^n]",
+        "~~~",
+        "",
+        "[^n]: the note",
+      ].join("\n"),
+    );
+    const article = view.article()!;
+    const codes = Array.from(article.querySelectorAll("code")).map((code) => code.textContent);
+
+    expect(codes).toEqual(["a[^n] b[^n]", "indented [^n]", "fenced [^n]"]);
+    expect(article.querySelectorAll(".md-fn-ref").length).toBe(1);
+    expect(article.querySelector(".md-fn-ref a")?.textContent).toBe("1");
     view.unmount();
   });
 
