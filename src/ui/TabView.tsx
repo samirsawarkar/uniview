@@ -65,10 +65,19 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   if (!base) return <Loading />;
   const kind = override ?? base.kind;
   const Viewer = override === "text" ? TextViewer : override === "binary" ? HexViewer : VIEWERS[kind];
+  const getSiblings = kind === "image"
+    ? async (s: FileSource) => {
+        if (s.remote) return [s];
+        const media = (window as unknown as { uniview?: { media?: { siblings?: (src: FileSource) => Promise<FileSource[]> } } }).uniview?.media;
+        if (!media?.siblings) return [s];
+        const siblings = await media.siblings(s).catch(() => []);
+        return siblings.length > 0 ? siblings : [s];
+      }
+    : undefined;
   return (
     <ViewerBoundary key={`${source.id}:${kind}`} source={source} onFallback={setOverride} fallbackUsed={override}>
       <Suspense fallback={<Loading />}>
-        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} />
+        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} {...(getSiblings ? { getSiblings } : {})} />
       </Suspense>
     </ViewerBoundary>
   );

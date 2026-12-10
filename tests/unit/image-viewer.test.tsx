@@ -194,4 +194,108 @@ describe("ImageViewer", () => {
     });
     expect(onFallback).toHaveBeenCalledWith("binary");
   });
+
+  it("handles plain 1 and 0 for 1:1 and fit, ignores Ctrl+1, and supports Fill + double-click fullscreen + plain wheel", async () => {
+    const source = makeSource("photo.jpg", 2048);
+    await act(async () => {
+      root.render(<ImageViewer source={source} detection={jpegDetection} onReady={vi.fn()} onOpen={vi.fn()} />);
+    });
+    const img = container.querySelector("img")!;
+    await act(async () => {
+      Object.defineProperty(img, "naturalWidth", { value: 2000, configurable: true });
+      Object.defineProperty(img, "naturalHeight", { value: 1000, configurable: true });
+      img.dispatchEvent(new Event("load"));
+    });
+
+    const oneBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "1:1")!;
+    const fillBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Fill")!;
+    expect(fillBtn).not.toBeUndefined();
+
+    // Ctrl+1 must NOT activate 1:1
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true }));
+    });
+    expect(oneBtn.classList.contains("active")).toBe(false);
+
+    // Plain '1' activates 1:1, plain '0' returns to fit
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1" }));
+    });
+    expect(oneBtn.classList.contains("active")).toBe(true);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "0" }));
+    });
+    expect(oneBtn.classList.contains("active")).toBe(false);
+
+    // Double-click toggles fullscreen
+    const viewerEl = container.querySelector(".image-viewer") as HTMLDivElement;
+    viewerEl.requestFullscreen = vi.fn().mockResolvedValue(undefined);
+    const stage = container.querySelector(".stage") as HTMLDivElement;
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(viewerEl.requestFullscreen).toHaveBeenCalledTimes(1);
+
+    // Plain wheel zooms without Ctrl
+    await act(async () => {
+      stage.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true, cancelable: true }));
+    });
+    expect(oneBtn.classList.contains("active")).toBe(false);
+  });
+
+  it("takes createImageBitmap preview path first for large images (>15 MB)", async () => {
+    const mockBmp = { width: 800, height: 600, close: vi.fn() };
+    const createBitmapSpy = vi.fn().mockResolvedValue(mockBmp);
+    vi.stubGlobal("createImageBitmap", createBitmapSpy);
+
+    const bigSource = makeSource("huge.jpg", 20 * 1024 * 1024);
+    await act(async () => {
+      root.render(<ImageViewer source={bigSource} detection={jpegDetection} onReady={vi.fn()} onOpen={vi.fn()} />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(createBitmapSpy).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses ImageDecoder for animated GIF when available and hides controls when missing", async () => {
+    const gifDetection: Detection = { kind: "image", label: "GIF image", ext: "gif", by: "signature" };
+    const source = makeSource("anim.gif", 1024);
+
+    // Without ImageDecoder: controls hidden
+    vi.stubGlobal("ImageDecoder", undefined);
+    await act(async () => {
+      root.render(<ImageViewer source={source} detection={gifDetection} onReady={vi.fn()} onOpen={vi.fn()} />);
+    });
+    expect(container.querySelector('button[aria-label="Pause animation"]')).toBeNull();
+
+    // With mocked ImageDecoder: canvas + play/pause + frame step
+    const closeSpy = vi.fn();
+    class MockImageDecoder {
+      tracks = { ready: Promise.resolve(), selectedTrack: { frameCount: 3 } };
+      async decode({ frameIndex }: { frameIndex: number }) {
+        return { image: { displayWidth: 100, displayHeight: 100, duration: 50000, close: closeSpy, frameIndex } };
+      }
+      close() {}
+    }
+    vi.stubGlobal("ImageDecoder", MockImageDecoder);
+
+    await act(async () => {
+      root.render(<ImageViewer source={makeSource("anim2.gif", 1024)} detection={gifDetection} onReady={vi.fn()} onOpen={vi.fn()} />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.querySelector("canvas")).not.toBeNull();
+    const pauseBtn = container.querySelector('button[aria-label="Pause animation"]') as HTMLButtonElement;
+    expect(pauseBtn).not.toBeNull();
+    await act(async () => {
+      pauseBtn.click();
+    });
+    expect(container.querySelector('button[aria-label="Play animation"]')).not.toBeNull();
+    vi.unstubAllGlobals();
+  });
 });

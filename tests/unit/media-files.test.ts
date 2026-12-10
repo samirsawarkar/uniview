@@ -85,6 +85,26 @@ describe("media-files: siblings", () => {
     expect(await make(tree).siblings("media/notes.txt")).toEqual([]);
   });
 
+  it("supports image family siblings (jpg, png, webp, svg, heic, etc.)", async () => {
+    const tree: Tree = {
+      photos: [
+        { name: "a.jpg" },
+        { name: "b.png" },
+        { name: "c.webp" },
+        { name: "d.svg" },
+        { name: "e.heic" },
+        { name: "clip.mp4" },
+      ],
+    };
+    expect((await make(tree).siblings("photos/a.jpg")).map((s) => s.name)).toEqual([
+      "a.jpg",
+      "b.png",
+      "c.webp",
+      "d.svg",
+      "e.heic",
+    ]);
+  });
+
   it("skips hidden and system files, but never the anchor itself", async () => {
     const files = make({
       videos: [

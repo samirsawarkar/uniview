@@ -84,14 +84,28 @@ export default function TiffViewer({ source, onReady, active = true, onFallback 
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, pageCount]);
 
-  // Only the visible page is decoded; switching pages releases the previous one.
-  const decoded = useMemo(() => {
-    if (!data || data.bigTiff) return null;
-    try {
-      return { rgba: decodeTiffPage(data.buf, data.pages[Math.min(index, data.pages.length - 1)]!), error: null as string | null };
-    } catch (err) {
-      return { rgba: null, error: (err as Error).message };
+  // Only the visible page is decoded, off the render path with a yield; switching pages releases the previous one.
+  const [decoded, setDecoded] = useState<{ rgba: Uint8Array | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!data || data.bigTiff) {
+      setDecoded(null);
+      return;
     }
+    let cancelled = false;
+    setDecoded(null);
+    const id = window.setTimeout(() => {
+      if (cancelled) return;
+      try {
+        const rgba = decodeTiffPage(data.buf, data.pages[Math.min(index, data.pages.length - 1)]!);
+        if (!cancelled) setDecoded({ rgba, error: null });
+      } catch (err) {
+        if (!cancelled) setDecoded({ rgba: null, error: (err as Error).message });
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
   }, [data, index]);
 
   if (!data) return <Loading />;
@@ -143,7 +157,9 @@ function TiffCanvas({ width, height, rgba, style }: { width: number; height: num
     c.height = height;
     const ctx = c.getContext("2d");
     if (!ctx) return;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    // View the decoded RGBA buffer without copying.
+    const clamped = new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength);
+    ctx.putImageData(new ImageData(clamped, width, height), 0, 0);
   }, [width, height, rgba]);
   return <canvas ref={ref} style={style} />;
 }

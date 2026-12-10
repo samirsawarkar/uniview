@@ -3,7 +3,7 @@
 }
 
 .image-viewer.is-fullscreen {
-  background: var(--bg, #111);
+  background: var(--bg, #ffffff);
 }
 
 .image-viewer.hide-chrome .toolbar {
@@ -23,9 +23,9 @@
   width: 260px;
   max-height: calc(100% - 60px);
   overflow-y: auto;
-  background: var(--bg-elevated, #1e1e1e);
-  color: var(--fg, #eee);
-  border: 1px solid var(--border, #333);
+  background: var(--bg-2, #f1f3f4);
+  color: var(--fg, #1f1f1f);
+  border: 1px solid var(--line, #dadce0);
   border-radius: 8px;
   padding: 12px;
   font-size: 12px;
@@ -52,7 +52,7 @@
 }
 
 .image-info-label {
-  color: var(--muted, #888);
+  color: var(--fg-2, #5f6368);
   flex-shrink: 0;
 }
 
@@ -79,7 +79,7 @@
 
 .image-unsupported-card p {
   margin: 0;
-  color: var(--muted, #888);
+  color: var(--fg-2, #5f6368);
   max-width: 420px;
 }
 

@@ -22,16 +22,26 @@ export default function ImageViewer({ source, detection, onReady, active = true,
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [fullLoaded, setFullLoaded] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [exif, setExif] = useState<ExifSummary>({});
   const [paused, setPaused] = useState(false);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const [frameCount, setFrameCount] = useState(0);
+  const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasImageDecoder = typeof globalThis.ImageDecoder !== "undefined";
 
   useEffect(() => {
     setCurrentSource(source);
     setNatural(null);
     setError(null);
     setFallbackUrl(null);
+    setPreviewUrl(null);
+    setFullLoaded(false);
     setPaused(false);
+    setFrameIndex(0);
+    setFrameCount(0);
   }, [source]);
 
   useEffect(() => {
@@ -79,6 +89,11 @@ export default function ImageViewer({ source, detection, onReady, active = true,
       setNatural(null);
       setError(null);
       setFallbackUrl(null);
+      setPreviewUrl(null);
+      setFullLoaded(false);
+      setPaused(false);
+      setFrameIndex(0);
+      setFrameCount(0);
     }
   }, [siblings, currentSource]);
 
@@ -121,6 +136,105 @@ export default function ImageViewer({ source, detection, onReady, active = true,
   }, [showInfo, currentSource]);
 
   const url = useLoad(() => currentSource.url(), [currentSource]);
+  const isAnimated = detection.ext === "gif" || detection.ext === "webp" || detection.ext === "apng";
+  const isLargeFile = currentSource.size > 15 * 1024 * 1024;
+
+  // Fast preview for large photos (>15 MB) before full <img> decode completes.
+  useEffect(() => {
+    if (!isLargeFile || !currentSource.readAll || typeof createImageBitmap !== "function") return;
+    let cancelled = false;
+    currentSource.readAll().then(async (buf) => {
+      if (cancelled) return;
+      const blob = new Blob([buf]);
+      const resizeWidth = Math.max(window.innerWidth || 1920, 1280);
+      const bmp = await createImageBitmap(blob, { resizeWidth, resizeQuality: "medium" });
+      if (cancelled) { bmp.close(); return; }
+      const canvas = document.createElement("canvas");
+      canvas.width = bmp.width;
+      canvas.height = bmp.height;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(bmp, 0, 0);
+        setPreviewUrl(canvas.toDataURL("image/jpeg", 0.85));
+        setNatural((n) => n ?? { w: bmp.width, h: bmp.height });
+      }
+      bmp.close();
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [currentSource, isLargeFile]);
+
+  // Animated GIF/WebP/APNG playback via ImageDecoder when available.
+  useEffect(() => {
+    if (!isAnimated || !hasImageDecoder || !currentSource.readAll) return;
+    let cancelled = false;
+    let decoder: ImageDecoder | null = null;
+    let timer: number | null = null;
+    const frames: { image: VideoFrame; duration: number }[] = [];
+
+    const drawFrame = (idx: number) => {
+      const c = animCanvasRef.current;
+      const f = frames[idx];
+      if (!c || !f) return;
+      if (c.width !== f.image.displayWidth || c.height !== f.image.displayHeight) {
+        c.width = f.image.displayWidth;
+        c.height = f.image.displayHeight;
+      }
+      const ctx = c.getContext("2d");
+      ctx?.drawImage(f.image, 0, 0);
+    };
+
+    currentSource.readAll().then(async (buf) => {
+      if (cancelled) return;
+      const mime = detection.ext === "gif" ? "image/gif" : detection.ext === "webp" ? "image/webp" : "image/png";
+      decoder = new ImageDecoder({ data: buf, type: mime });
+      await decoder.tracks.ready;
+      const count = decoder.tracks.selectedTrack?.frameCount ?? 1;
+      if (cancelled) return;
+      setFrameCount(count);
+      for (let i = 0; i < count; i++) {
+        const res = await decoder.decode({ frameIndex: i });
+        if (cancelled) { res.image.close(); return; }
+        frames.push({ image: res.image, duration: Math.max(20, (res.image.duration ?? 100000) / 1000) });
+        if (i === 0) {
+          setNatural({ w: res.image.displayWidth, h: res.image.displayHeight });
+          drawFrame(0);
+        }
+      }
+    }).catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+      for (const f of frames) f.image.close();
+      decoder?.close();
+    };
+  }, [currentSource, isAnimated, hasImageDecoder, detection.ext]);
+
+  useEffect(() => {
+    if (!isAnimated || !hasImageDecoder || paused || frameCount <= 1) return;
+    const id = window.setTimeout(() => {
+      setFrameIndex((i) => (i + 1) % frameCount);
+    }, 100);
+    return () => window.clearTimeout(id);
+  }, [isAnimated, hasImageDecoder, paused, frameCount, frameIndex]);
+
+  useEffect(() => {
+    if (!active || !isAnimated || !hasImageDecoder || frameCount <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputFocused() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === ",") {
+        e.preventDefault();
+        setPaused(true);
+        setFrameIndex((i) => (i - 1 + frameCount) % frameCount);
+      } else if (e.key === ".") {
+        e.preventDefault();
+        setPaused(true);
+        setFrameIndex((i) => (i + 1) % frameCount);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, isAnimated, hasImageDecoder, frameCount]);
 
   const isUnsupported = /not supported/i.test(detection.label);
   if (isUnsupported) {
@@ -178,8 +292,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     setError("This image could not be decoded. It may be damaged or use an unsupported encoding.");
   };
 
-  const isAnimated = detection.ext === "gif" || detection.ext === "webp" || detection.ext === "apng";
-  const displayUrl = fallbackUrl ?? url;
+  const displayUrl = fallbackUrl ?? (fullLoaded || !previewUrl ? url : previewUrl);
 
   const extraToolbar = (
     <>
@@ -190,10 +303,14 @@ export default function ImageViewer({ source, detection, onReady, active = true,
           <button onClick={() => goSibling(siblingIndex + 1)} disabled={siblingIndex >= siblings.length - 1} aria-label="Next image" title="Next (→)">›</button>
         </>
       )}
-      {isAnimated && (
-        <button onClick={() => setPaused((p) => !p)} aria-label={paused ? "Play animation" : "Pause animation"}>
-          {paused ? "▶" : "⏸"}
-        </button>
+      {isAnimated && hasImageDecoder && (
+        <>
+          <button onClick={() => setPaused((p) => !p)} aria-label={paused ? "Play animation" : "Pause animation"}>
+            {paused ? "▶" : "⏸"}
+          </button>
+          <button onClick={() => { setPaused(true); setFrameIndex((i) => (i - 1 + Math.max(1, frameCount)) % Math.max(1, frameCount)); }} aria-label="Previous frame" title="Previous frame (,)">‹|</button>
+          <button onClick={() => { setPaused(true); setFrameIndex((i) => (i + 1) % Math.max(1, frameCount)); }} aria-label="Next frame" title="Next frame (.)">|›</button>
+        </>
       )}
       <button onClick={() => setShowInfo((v) => !v)} className={showInfo ? "active" : ""} aria-label="Image info" title="Info (I)">ℹ</button>
     </>
@@ -221,14 +338,24 @@ export default function ImageViewer({ source, detection, onReady, active = true,
       extraToolbar={extraToolbar}
       sidePanel={infoPanel}
       render={(style) => (
-        <img
-          src={displayUrl}
-          alt={currentSource.name}
-          style={style}
-          draggable={false}
-          onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 })}
-          onError={handleImgError}
-        />
+        <>
+          {isAnimated && hasImageDecoder && (
+            <canvas ref={animCanvasRef} style={style} aria-label={currentSource.name} />
+          )}
+          {(!isAnimated || !hasImageDecoder) && (
+            <img
+              src={displayUrl}
+              alt={currentSource.name}
+              style={style}
+              draggable={false}
+              onLoad={(e) => {
+                setFullLoaded(true);
+                setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 });
+              }}
+              onError={handleImgError}
+            />
+          )}
+        </>
       )}
     />
   );
@@ -244,7 +371,7 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
   extraToolbar?: React.ReactNode;
   sidePanel?: React.ReactNode;
 }) {
-  const [zoom, setZoom] = useState<"fit" | "fit-width" | "fit-height" | number>("fit");
+  const [zoom, setZoom] = useState<"fit" | "fill" | "fit-width" | "fit-height" | number>("fit");
   const [rotation, setRotation] = useState(0);
   const [flipX, setFlipX] = useState(false);
   const [flipY, setFlipY] = useState(false);
@@ -305,9 +432,10 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
   const nw = natural ? (rotated ? natural.h : natural.w) : 0;
   const nh = natural ? (rotated ? natural.w : natural.h) : 0;
   const fit = natural && box.w ? Math.min(1, (box.w - 24) / nw, (box.h - 24) / nh) : 1;
+  const fill = natural && box.w && box.h ? Math.max(0.05, Math.max((box.w - 24) / nw, (box.h - 24) / nh)) : 1;
   const fitWidth = natural && box.w ? Math.max(0.05, (box.w - 24) / nw) : 1;
   const fitHeight = natural && box.h ? Math.max(0.05, (box.h - 24) / nh) : 1;
-  const scale = zoom === "fit" ? fit : zoom === "fit-width" ? fitWidth : zoom === "fit-height" ? fitHeight : zoom;
+  const scale = zoom === "fit" ? fit : zoom === "fill" ? fill : zoom === "fit-width" ? fitWidth : zoom === "fit-height" ? fitHeight : zoom;
 
   useZoomGestures(stage, {
     zoom: scale,
@@ -331,10 +459,10 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "r" || e.key === "R")) {
         e.preventDefault();
         setRotation((r) => (e.shiftKey ? (r + 270) % 360 : (r + 90) % 360));
-      } else if (e.key === "0" || (e.key === "0" && (e.ctrlKey || e.metaKey))) {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "0") {
         e.preventDefault();
         setZoom("fit");
-      } else if (e.key === "1" || (e.key === "1" && (e.ctrlKey || e.metaKey))) {
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "1") {
         e.preventDefault();
         setZoom(1);
       }
@@ -386,6 +514,7 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
       <Toolbar>
         <button onClick={() => setZoom(Math.max(0.05, scale / 1.25))} aria-label="Zoom out">−</button>
         <button onClick={() => setZoom("fit")} className={zoom === "fit" ? "active" : ""} title="Fit to window (0)">{Math.round(scale * 100)}%</button>
+        <button onClick={() => setZoom("fill")} className={zoom === "fill" ? "active" : ""} title="Fill window">Fill</button>
         <button onClick={() => setZoom(Math.min(16, scale * 1.25))} aria-label="Zoom in">+</button>
         <button onClick={() => setZoom(1)} className={zoom === 1 ? "active" : ""} title="Actual size (1)">1:1</button>
         <button onClick={() => setZoom("fit-width")} className={zoom === "fit-width" ? "active" : ""} title="Fit width">↔</button>
@@ -404,6 +533,23 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
         className="scroll stage checker"
         ref={stage}
         onMouseDown={onMouseDown}
+        onDoubleClick={toggleFullscreen}
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) return;
+          e.preventDefault();
+          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
+          const next = Math.max(0.05, Math.min(16, scale * factor));
+          const el = stage.current;
+          if (el) {
+            const rect = el.getBoundingClientRect();
+            const cx = e.clientX - rect.left + el.scrollLeft;
+            const cy = e.clientY - rect.top + el.scrollTop;
+            const ratio = next / scale;
+            el.scrollLeft = cx * ratio - (e.clientX - rect.left);
+            el.scrollTop = cy * ratio - (e.clientY - rect.top);
+          }
+          setZoom(next);
+        }}
         style={{
           cursor: isLarger ? (isPanning ? "grabbing" : "grab") : undefined,
           userSelect: isPanning ? "none" : undefined,
