@@ -47,6 +47,7 @@ export interface MediaServices {
   };
   /** FFmpeg fallback: a stream starting at `start` seconds; null where unavailable (web, phone). */
   stream?(source: FileSource, opts: { start: number; audioTrack?: number }): Promise<StreamInfo | null>;
+  reveal?(source: FileSource): void;
 }
 
 const memoryResume = new Map<string, number>();

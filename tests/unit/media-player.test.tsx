@@ -408,4 +408,98 @@ describe("MediaViewer player-ui", () => {
     act(() => { vi.advanceTimersByTime(3000); });
     expect(stage.classList.contains("is-idle")).toBe(true);
   });
+
+  it("touch tap only toggles controls and double-tap seeks left/right without synthesized click/dblclick", async () => {
+    await renderPlayer();
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => {
+      video.currentTime = 30;
+      video.dispatchEvent(new Event("loadedmetadata"));
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 200, right: 300, bottom: 200, x: 0, y: 0, toJSON: () => ({}) });
+
+    const stage = container.querySelector(".ytp-stage") as HTMLElement;
+    const playSpy = video.play as ReturnType<typeof vi.fn>;
+
+    // Single touch tap in centre (x=150) + synthesized click
+    act(() => {
+      const te = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(te, "changedTouches", { value: [{ clientX: 150, clientY: 100 }] });
+      video.dispatchEvent(te);
+      const clickEv = new MouseEvent("click", { bubbles: true, detail: 1 });
+      video.dispatchEvent(clickEv);
+    });
+    expect(playSpy).not.toHaveBeenCalled();
+    expect(stage.classList.contains("is-idle")).toBe(true);
+
+    // Double touch tap on left third (x=30) + synthesized dblclick
+    act(() => {
+      const te1 = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(te1, "changedTouches", { value: [{ clientX: 30, clientY: 100 }] });
+      video.dispatchEvent(te1);
+      const te2 = new Event("touchend", { bubbles: true, cancelable: true });
+      Object.defineProperty(te2, "changedTouches", { value: [{ clientX: 30, clientY: 100 }] });
+      video.dispatchEvent(te2);
+      video.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    });
+    expect(video.currentTime).toBe(20);
+    expect(container.querySelector(".ytp-touch-ripple.left")).not.toBeNull();
+  });
+
+  it("hides reveal buttons when services.reveal is undefined and calls services.reveal when provided", async () => {
+    const onOpen = vi.fn();
+    await renderPlayer({ onOpen });
+    const stage = container.querySelector(".ytp-stage") as HTMLElement;
+
+    // Context menu without services.reveal: no "Show in folder"
+    act(() => {
+      stage.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    expect(container.textContent).not.toContain("Show in folder");
+
+    // With services.reveal: "Show in folder" calls services.reveal(source), not onOpen
+    const reveal = vi.fn();
+    await renderPlayer({ onOpen, services: makeFakeServices({ reveal }) });
+    const stage2 = container.querySelector(".ytp-stage") as HTMLElement;
+    act(() => {
+      stage2.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 10, clientY: 10 }));
+    });
+    const showBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes("Show in folder"));
+    expect(showBtn).toBeDefined();
+    act(() => { showBtn!.click(); });
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("applies windowOpacityIdx (w shortcut) to the caption window box separately from bgOpacityIdx and textOpacityIdx", async () => {
+    const services = makeFakeServices({
+      subtitles: async () => [{ id: "sub1", label: "English", kind: "sidecar" }],
+      loadSubtitle: async () => [{ start: 0, end: 10, text: "Hello world" }],
+    });
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    await act(async () => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+
+    // Enable captions with 'c'
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", bubbles: true }));
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    const captionBox = container.querySelector(".ytp-captions") as HTMLElement;
+    expect(captionBox).not.toBeNull();
+    const initialBg = getComputedStyle(captionBox).backgroundColor;
+
+    // Press 'w' to cycle windowOpacityIdx (0 -> 0.25)
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "w", bubbles: true }));
+    });
+    const updatedBg = getComputedStyle(captionBox).backgroundColor;
+    expect(updatedBg).not.toBe(initialBg);
+  });
 });

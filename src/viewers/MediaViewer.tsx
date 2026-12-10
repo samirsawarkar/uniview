@@ -181,6 +181,7 @@ export default function MediaViewer({
   const holdTimerRef = useRef<number | null>(null);
   const preHoldSpeedRef = useRef<number>(1);
   const lastTapRef = useRef<{ time: number; side: "left" | "right"; count: number } | null>(null);
+  const lastPointerTypeRef = useRef<string>("mouse");
   const resumeCheckedRef = useRef(false);
 
   const isVideo = detection.kind === "video";
@@ -571,13 +572,15 @@ export default function MediaViewer({
               {detection.label}. UniView uses this device&apos;s own media decoders and bundles none, so playback depends on the formats this system supports.
             </span>
           )}
-          <button
-            type="button"
-            className="ytp-secondary-btn"
-            onClick={() => openPlaylistItem(source)}
-          >
-            Open the folder
-          </button>
+          {services.reveal && (
+            <button
+              type="button"
+              className="ytp-secondary-btn"
+              onClick={() => services.reveal?.(source)}
+            >
+              Open the folder
+            </button>
+          )}
         </div>
       ) : (
         <div
@@ -620,10 +623,15 @@ export default function MediaViewer({
               }}
               onError={handleError}
               onClick={(e) => {
+                if (lastPointerTypeRef.current === "touch") return;
                 if (e.detail === 1) togglePlay();
               }}
-              onDoubleClick={toggleFullscreen}
-              onPointerDown={() => {
+              onDoubleClick={() => {
+                if (lastPointerTypeRef.current === "touch") return;
+                toggleFullscreen();
+              }}
+              onPointerDown={(e) => {
+                lastPointerTypeRef.current = e.pointerType;
                 if (paused) return;
                 preHoldSpeedRef.current = speed;
                 holdTimerRef.current = window.setTimeout(() => {
@@ -639,6 +647,7 @@ export default function MediaViewer({
                 }
               }}
               onTouchEnd={(e) => {
+                lastPointerTypeRef.current = "touch";
                 const rect = e.currentTarget.getBoundingClientRect();
                 const touch = e.changedTouches[0];
                 if (!touch) return;
@@ -694,12 +703,18 @@ export default function MediaViewer({
               className={`ytp-captions ${controlsVisible ? "with-controls" : ""}`}
               style={{
                 fontSize: `${(CAPTION_SIZES[captionStyle.sizeIdx] ?? 1) * 18}px`,
-                color: captionStyle.textColor,
-                opacity: OPACITY_PRESETS[captionStyle.textOpacityIdx] ?? 1,
-                backgroundColor: `rgba(0, 0, 0, ${OPACITY_PRESETS[captionStyle.bgOpacityIdx] ?? 0.75})`,
+                backgroundColor: `rgba(0, 0, 0, ${OPACITY_PRESETS[captionStyle.windowOpacityIdx] ?? 0})`,
               }}
             >
-              {activeCue.text}
+              <span
+                style={{
+                  color: captionStyle.textColor,
+                  opacity: OPACITY_PRESETS[captionStyle.textOpacityIdx] ?? 1,
+                  backgroundColor: `rgba(0, 0, 0, ${OPACITY_PRESETS[captionStyle.bgOpacityIdx] ?? 0.75})`,
+                }}
+              >
+                {activeCue.text}
+              </span>
             </div>
           )}
 
@@ -1089,9 +1104,11 @@ export default function MediaViewer({
               <button type="button" className="ytp-menu-item" onClick={() => { setShowStats(true); setContextMenu(null); }}>
                 <span>Stats</span>
               </button>
-              <button type="button" className="ytp-menu-item" onClick={() => { openPlaylistItem(source); setContextMenu(null); }}>
-                <span>Show in folder</span>
-              </button>
+              {services.reveal && (
+                <button type="button" className="ytp-menu-item" onClick={() => { services.reveal?.(source); setContextMenu(null); }}>
+                  <span>Show in folder</span>
+                </button>
+              )}
             </div>
           )}
 
