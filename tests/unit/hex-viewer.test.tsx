@@ -1,0 +1,256 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import React, { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import type { Detection, FileSource } from "../../src/core/types";
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+const HexViewer = (await import("../../src/viewers/HexViewer")).default;
+
+const detection: Detection = { kind: "binary", label: "Binary", ext: "bin", by: "extension" };
+
+function makeBytes(size: number, fill?: string): Uint8Array {
+  if (fill) return new Uint8Array([...fill].map((c) => c.charCodeAt(0)));
+  const bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = i & 0xff;
+  return bytes;
+}
+
+function makeSource(bytes: Uint8Array, opts: { path?: string; failFrom?: number } = {}): FileSource {
+  return {
+    id: "hex-1",
+    name: "sample.bin",
+    size: bytes.byteLength,
+    path: opts.path,
+    readAll: async () => bytes.buffer.slice(0) as ArrayBuffer,
+    readRange: async (start: number, end: number) => {
+      if (opts.failFrom !== undefined && start >= opts.failFrom) throw new Error("EIO");
+      return bytes.buffer.slice(start, Math.min(end, bytes.byteLength)) as ArrayBuffer;
+    },
+    url: async () => "blob:hex-1",
+    release: () => {},
+  };
+}
+
+describe("HexViewer", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+  const writeText = vi.fn(async () => {});
+
+  beforeEach(() => {
+    localStorage.clear();
+    writeText.mockClear();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  });
+
+  afterEach(async () => {
+    await act(async () => root?.unmount());
+    container?.remove();
+    container = null;
+    root = null;
+  });
+
+  async function flush(rounds = 6) {
+    for (let i = 0; i < rounds; i++) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function render(source: FileSource = makeSource(makeBytes(32))) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<HexViewer source={source} detection={detection} onReady={() => {}} onOpen={() => {}} />);
+    });
+    await flush();
+  }
+
+  const q = <T extends Element>(selector: string) => container!.querySelector(selector) as T | null;
+  const qa = (selector: string) => [...container!.querySelectorAll(selector)] as HTMLElement[];
+  const text = (selector: string) => q(selector)?.textContent ?? "";
+
+  async function click(element: Element | null) {
+    expect(element).toBeTruthy();
+    await act(async () => {
+      element!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flush(1);
+  }
+
+  async function key(target: EventTarget, init: KeyboardEventInit) {
+    await act(async () => {
+      target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+    });
+    await flush(2);
+  }
+
+  async function setValue(element: HTMLInputElement | HTMLSelectElement | null, value: string) {
+    expect(element).toBeTruthy();
+    const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, "value")!.set!.call(element, value);
+      element!.dispatchEvent(new Event(element instanceof HTMLSelectElement ? "change" : "input", { bubbles: true }));
+    });
+    await flush(1);
+  }
+
+  async function goTo(offset: string) {
+    await key(window, { key: "g", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Go to offset"]');
+    expect(input).toBeTruthy();
+    await setValue(input, offset);
+    await key(input!, { key: "Enter" });
+  }
+
+  it("renders one DOM row per 16 bytes with offset, hex and ASCII spans", async () => {
+    await render();
+    const rows = qa(".hex-row");
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows[0]!.getAttribute("data-offset")).toBe("0");
+    expect(rows[0]!.querySelectorAll(".hex-byte")).toHaveLength(16);
+    expect(rows[0]!.querySelector(".hex-off")!.textContent).toBe("00000000");
+    expect(rows[1]!.querySelector(".hex-off")!.textContent).toBe("00000010");
+    expect(rows[0]!.querySelectorAll(".hex-char")).toHaveLength(16);
+    expect(text('[data-testid="hex-status"]')).toContain("32 bytes");
+  });
+
+  it("keeps a huge file bounded: only a window of rows is in the DOM", async () => {
+    await render(makeSource(makeBytes(4096)));
+    const rows = qa(".hex-row");
+    expect(rows.length).toBeGreaterThan(10);
+    expect(rows.length).toBeLessThan(80);
+  });
+
+  it("switches between 8, 16 and 32 bytes per row", async () => {
+    await render();
+    const perRow = q<HTMLSelectElement>('select[aria-label="Bytes per row"]');
+    expect(perRow!.value).toBe("16");
+
+    await setValue(perRow, "8");
+    expect(qa(".hex-row")[0]!.querySelectorAll(".hex-byte")).toHaveLength(8);
+    expect(qa(".hex-row")[1]!.getAttribute("data-offset")).toBe("8");
+
+    await setValue(perRow, "32");
+    expect(qa(".hex-row")[0]!.querySelectorAll(".hex-byte")).toHaveLength(32);
+  });
+
+  it("goes to an offset given in hex or decimal and shows the caret in both bases", async () => {
+    await render(makeSource(makeBytes(4096)));
+    await goTo("0x1f0");
+    expect(qa(".hex-row").some((row) => row.getAttribute("data-offset") === "496")).toBe(true);
+    expect(text('[data-testid="hex-status"]')).toContain("0x1f0");
+
+    await goTo("512");
+    expect(qa(".hex-row").some((row) => row.getAttribute("data-offset") === "512")).toBe(true);
+    expect(text('[data-testid="hex-status"]')).toContain("0x200");
+  });
+
+  it("says so plainly when the file is empty", async () => {
+    await render(makeSource(new Uint8Array(0)));
+    expect(text('[data-testid="hex-empty"]')).toContain("This file is empty");
+    expect(qa(".hex-row")).toHaveLength(0);
+  });
+
+  it("searches text across the file, counts hits and steps with F3", async () => {
+    await render(makeSource(makeBytes(0, "Hello hex world. HELLO again.")));
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    expect(input).toBeTruthy();
+    await setValue(input, "hello");
+    await key(input!, { key: "Enter" });
+
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+    await key(window, { key: "F3" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
+    await key(window, { key: "F3" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+    await key(window, { key: "F3", shiftKey: true });
+    expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
+  });
+
+  it("searches raw bytes when the query is a hex string", async () => {
+    const bytes = new Uint8Array(64);
+    bytes[32] = 0xde;
+    bytes[33] = 0xad;
+    await render(makeSource(bytes));
+    await key(window, { key: "f", ctrlKey: true });
+    await setValue(q<HTMLSelectElement>('select[aria-label="Search type"]'), "hex");
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    await setValue(input, "DE AD");
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 1");
+    expect(text('[data-testid="hex-status"]')).toContain("0x20");
+  });
+
+  it("keeps the readable rows and names the range it cannot read", async () => {
+    await render(makeSource(makeBytes(200_000), { failFrom: 64 * 1024 }));
+    await goTo("0x10000");
+    expect(text(".hex-unreadable")).toContain("Cannot read bytes");
+    expect(text(".hex-unreadable")).toContain("0x10000");
+  });
+
+  it("selects a byte range, shows its length and copies it in the chosen format", async () => {
+    await render(makeSource(makeBytes(32)));
+    await click(q('.hex-byte[data-offset="0"]'));
+    await act(async () => {
+      q('.hex-byte[data-offset="3"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
+    });
+    await flush(1);
+    expect(text('[data-testid="hex-status"]')).toContain("4 bytes (32 bits)");
+
+    await setValue(q<HTMLSelectElement>('select[aria-label="Copy format"]'), "spaced");
+    await click(q('[aria-label="Copy selection"]'));
+    expect(writeText).toHaveBeenCalledWith("00 01 02 03");
+  });
+
+  it("drags a selection without collapsing it on the click that ends the drag", async () => {
+    await render(makeSource(makeBytes(32)));
+    const byte = (offset: number) => q(`.hex-byte[data-offset="${offset}"]`)!;
+    await act(async () => {
+      byte(0).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, buttons: 1 }));
+    });
+    for (const offset of [4, 7]) {
+      await act(async () => {
+        byte(offset).dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+      });
+    }
+    await act(async () => {
+      byte(7).dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      byte(7).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await flush(1);
+    expect(text('[data-testid="hex-status"]')).toContain("8 bytes (64 bits)");
+  });
+
+  it("links the hex byte and its ASCII twin on hover", async () => {
+    await render();
+    await act(async () => {
+      q('.hex-byte[data-offset="5"]')!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    const hovered = qa(".is-hover");
+    expect(hovered.map((el) => el.getAttribute("data-offset"))).toEqual(["5", "5"]);
+    expect(hovered.map((el) => el.className).join(" ")).toContain("hex-char");
+  });
+
+  it("decodes the caret byte in the data inspector", async () => {
+    await render();
+    await click(q('.hex-byte[data-offset="1"]'));
+    await click(q('[aria-label="Data inspector"]'));
+    const panel = text('[data-testid="hex-inspector"]');
+    expect(panel).toContain("uint8");
+    expect(panel).toContain("1");
+    expect(panel).toContain("int16 LE");
+    expect(panel).toContain("513"); // bytes 01 02
+  });
+
+  it("remembers the top offset per file", async () => {
+    await render(makeSource(makeBytes(4096), { path: "C:/tmp/sample.bin" }));
+    await goTo("0x1f0");
+    const stored = JSON.parse(localStorage.getItem("uniview.hexstate.v1") ?? "{}");
+    const entry = Object.values(stored)[0] as { offset: number };
+    expect(entry.offset).toBe(256);
+  });
+});

@@ -1,0 +1,229 @@
+import { describe, it, expect } from "vitest";
+import {
+  MAX_CONTENT_PX,
+  asciiChar,
+  findBytes,
+  formatSelection,
+  hexPair,
+  hexRowData,
+  hexRows,
+  inspectBytes,
+  parseHexNeedle,
+  parseOffset,
+  rowWindow,
+  textNeedle,
+} from "../../src/core/hex";
+import { searchBytes } from "../../src/viewers/hex/hex-search";
+import type { FileSource } from "../../src/core/types";
+
+const bytes = (...values: number[]) => new Uint8Array(values);
+
+function sourceOf(bytesIn: Uint8Array): FileSource {
+  return {
+    id: "hex",
+    name: "t.bin",
+    size: bytesIn.byteLength,
+    readAll: async () => bytesIn.buffer.slice(0) as ArrayBuffer,
+    readRange: async (start: number, end: number) => bytesIn.buffer.slice(start, end) as ArrayBuffer,
+    url: async () => "blob:hex",
+    release: () => {},
+  };
+}
+
+describe("hexRows", () => {
+  it("keeps the classic dump text, padded offsets and a gap at the halfway byte", () => {
+    const rows = hexRows(bytes(0x48, 0x69, 0x00, 0xff), 16);
+    // 12 missing byte slots of three spaces, the halfway gap, then the ASCII separator.
+    expect(rows).toEqual([`00000010  48 69 00 ff${" ".repeat(38)} |Hi..|`]);
+  });
+
+  it("takes a bytes-per-row setting", () => {
+    const rows = hexRows(new Uint8Array(16), 0, 8);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.startsWith("00000000  00 00 00 00  00 00 00 00")).toBe(true);
+    expect(rows[1]!.startsWith("00000008  00")).toBe(true);
+  });
+});
+
+describe("hexRowData", () => {
+  it("returns offset and bytes for per-byte DOM rendering", () => {
+    const rows = hexRowData(bytes(1, 2, 3, 4, 5), 0x100, 16);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.offset).toBe(0x100);
+    expect(rows[0]!.bytes).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("splits rows at the bytes-per-row boundary", () => {
+    const rows = hexRowData(new Uint8Array(20), 0, 8);
+    expect(rows.map((row) => row.offset)).toEqual([0, 8, 16]);
+    expect(rows.map((row) => row.bytes.length)).toEqual([8, 8, 4]);
+  });
+});
+
+describe("byte formatting", () => {
+  it("prints two-digit lowercase hex and a printable-only ASCII column", () => {
+    expect(hexPair(0x0a)).toBe("0a");
+    expect(hexPair(0xff)).toBe("ff");
+    expect(asciiChar(0x41)).toBe("A");
+    expect(asciiChar(0x1f)).toBe(".");
+    expect(asciiChar(0x7f)).toBe(".");
+    expect(asciiChar(0xe9)).toBe(".");
+  });
+
+  it("copies the selection as hex, spaced hex, ASCII, a C array and base64", () => {
+    const sample = bytes(0x48, 0x69, 0x00, 0xff);
+    expect(formatSelection(sample, "hex")).toBe("486900ff");
+    expect(formatSelection(sample, "spaced")).toBe("48 69 00 ff");
+    expect(formatSelection(sample, "ascii")).toBe("Hi..");
+    expect(formatSelection(sample, "c")).toBe("0x48, 0x69, 0x00, 0xff");
+    expect(formatSelection(sample, "base64")).toBe("SGkA/w==");
+  });
+});
+
+describe("parseOffset", () => {
+  it("accepts hex with 0x, bare hex with letters, and plain decimal", () => {
+    expect(parseOffset("0x1a")).toBe(26);
+    expect(parseOffset(" 0X1A ")).toBe(26);
+    expect(parseOffset("1A2B")).toBe(6699);
+    expect(parseOffset("6699")).toBe(6699);
+    expect(parseOffset("0")).toBe(0);
+  });
+
+  it("rejects garbage instead of guessing", () => {
+    expect(parseOffset("")).toBeNull();
+    expect(parseOffset("nope")).toBeNull();
+    expect(parseOffset("-5")).toBeNull();
+    expect(parseOffset("0xzz")).toBeNull();
+  });
+});
+
+describe("search needles", () => {
+  it("parses hex byte strings, tolerating spaces, commas and 0x prefixes", () => {
+    expect(parseHexNeedle("DE AD BE EF")).toEqual([0xde, 0xad, 0xbe, 0xef]);
+    expect(parseHexNeedle("deadbeef")).toEqual([0xde, 0xad, 0xbe, 0xef]);
+    expect(parseHexNeedle("0xde, 0xad")).toEqual([0xde, 0xad]);
+    expect(parseHexNeedle("de adb")).toBeNull();
+    expect(parseHexNeedle("")).toBeNull();
+    expect(parseHexNeedle("zz")).toBeNull();
+  });
+
+  it("encodes text as UTF-8 or UTF-16LE", () => {
+    expect(textNeedle("Hi", "utf-8")).toEqual([0x48, 0x69]);
+    expect(textNeedle("Hi", "utf-16le")).toEqual([0x48, 0x00, 0x69, 0x00]);
+    expect(textNeedle("é", "utf-8")).toEqual([0xc3, 0xa9]);
+  });
+});
+
+describe("findBytes", () => {
+  const three = new Uint8Array([..."abcabcabc"].map((c) => c.charCodeAt(0)));
+  const hay = new Uint8Array([..."abcabCabc"].map((c) => c.charCodeAt(0)));
+
+  it("finds every occurrence from an offset, with a limit", () => {
+    const needle = textNeedle("abc", "utf-8");
+    expect(findBytes(three, needle)).toEqual([0, 3, 6]);
+    expect(findBytes(three, needle, { from: 1 })).toEqual([3, 6]);
+    expect(findBytes(three, needle, { limit: 2 })).toEqual([0, 3]);
+  });
+
+  it("optionally ignores ASCII case and never matches an empty needle", () => {
+    expect(findBytes(hay, textNeedle("ABC", "utf-8"), { ignoreAsciiCase: true })).toEqual([0, 3, 6]);
+    expect(findBytes(hay, textNeedle("ABC", "utf-8"))).toEqual([]);
+    expect(findBytes(new Uint8Array([..."xxABC"].map((c) => c.charCodeAt(0))), textNeedle("ABC", "utf-8"))).toEqual([2]);
+    expect(findBytes(hay, new Uint8Array())).toEqual([]);
+  });
+});
+
+describe("searchBytes", () => {
+  it("streams the file in chunks and still catches matches across chunk boundaries", async () => {
+    const text = "needle---needle"; // second hit starts at 9, straddles a 8-byte chunk boundary
+    const source = sourceOf(new Uint8Array([...text].map((c) => c.charCodeAt(0))));
+    const result = await searchBytes(source, textNeedle("needle", "utf-8"), { chunk: 8 });
+    expect(result.hits).toEqual([0, 9]);
+    expect(result.cancelled).toBe(false);
+  });
+
+  it("reports progress and stops when cancelled", async () => {
+    const source = sourceOf(new Uint8Array(64).fill(0x41));
+    const progress: number[] = [];
+    const ctrl = new AbortController();
+    const result = await searchBytes(source, textNeedle("A", "utf-8"), {
+      chunk: 16,
+      signal: ctrl.signal,
+      onProgress: (scanned, total) => {
+        progress.push(scanned);
+        expect(total).toBe(64);
+        if (scanned === 16) ctrl.abort();
+      },
+    });
+    expect(progress).toEqual([16]);
+    expect(result.cancelled).toBe(true);
+    expect(result.scanned).toBe(16);
+    expect(result.hits).toHaveLength(16);
+  });
+});
+
+describe("inspectBytes", () => {
+  const value = (rows: ReturnType<typeof inspectBytes>, label: string) =>
+    rows.find((row) => row.label === label)?.value;
+
+  it("decodes integers in both endiannesses from the bytes it is given", () => {
+    const rows = inspectBytes(bytes(0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00));
+    expect(value(rows, "int8")).toBe("1");
+    expect(value(rows, "uint16 LE")).toBe("513");
+    expect(value(rows, "uint16 BE")).toBe("258");
+    expect(value(rows, "int32 LE")).toBe("513");
+    expect(value(rows, "uint64 LE")).toBe("513");
+  });
+
+  it("shows a dash for widths the selection cannot fill yet", () => {
+    const rows = inspectBytes(bytes(0x41, 0x42));
+    expect(value(rows, "int8")).toBe("65");
+    expect(value(rows, "float32 LE")).toBe("—");
+    expect(value(rows, "uint64 BE")).toBe("—");
+  });
+
+  it("decodes floats, a UTF-8 character and a FILETIME timestamp", () => {
+    const one = inspectBytes(bytes(0x00, 0x00, 0x80, 0x3f));
+    expect(value(one, "float32 LE")).toBe("1");
+
+    const eAcute = inspectBytes(bytes(0xc3, 0xa9));
+    expect(value(eAcute, "UTF-8 char")).toBe("é");
+    expect(value(eAcute, "Code point")).toBe("U+00E9");
+
+    // 116444736000000000 hundred-nanosecond ticks after 1601 = the Unix epoch.
+    const filetime = bytes(0x00, 0x80, 0x3e, 0xd5, 0xde, 0xb1, 0x9d, 0x01);
+    expect(value(inspectBytes(filetime), "Windows FILETIME")).toBe("1970-01-01T00:00:00.000Z");
+  });
+});
+
+describe("rowWindow", () => {
+  const base = { viewHeight: 600, zoom: 1, rowHeight: 20, maxContentPx: MAX_CONTENT_PX };
+
+  it("maps the scrollbar onto rows one-to-one while the file is small", () => {
+    const top = rowWindow({ ...base, totalRows: 100, scrollTop: 0 });
+    expect(top.firstRow).toBe(0);
+    expect(top.count).toBe(34);
+    expect(top.padPx).toBe(0);
+
+    const scrolled = rowWindow({ ...base, totalRows: 100, scrollTop: 200 });
+    expect(scrolled.firstRow).toBe(8); // 2 overscan rows above the viewport top row 10
+    expect(scrolled.padPx).toBe(160);
+    expect(scrolled.spacerPx).toBe(2000);
+  });
+
+  it("still reaches the last row of a file too big for the browser's scroll height", () => {
+    const totalRows = 10_000_000; // 160 MB at 16 bytes per row
+    const spacerPx = MAX_CONTENT_PX;
+    const maxScroll = spacerPx - base.viewHeight;
+    const end = rowWindow({ ...base, totalRows, scrollTop: maxScroll });
+    expect(end.firstRow).toBeGreaterThan(totalRows - 40);
+    expect(end.firstRow + end.count).toBe(totalRows);
+    expect(end.padPx).toBeLessThanOrEqual(spacerPx);
+    expect(rowWindow({ ...base, totalRows, scrollTop: 0 }).firstRow).toBe(0);
+  });
+
+  it("gives the window more rows when zoomed out", () => {
+    const zoomedOut = rowWindow({ ...base, totalRows: 100, scrollTop: 0, zoom: 0.5 });
+    expect(zoomedOut.count).toBe(64);
+  });
+});
