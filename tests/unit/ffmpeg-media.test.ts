@@ -32,6 +32,24 @@ const DEFAULT_CAPS = {
   webm: true,
 };
 
+const EXPECTED_FORMAT_WHITELIST =
+  "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,flv,mpegts,mpeg,ogg,wav,flac,mp3,aac,ac3,eac3,dts,truehd,w64,aiff,ape,wv,tta,caf,amr,m4v,h264,hevc,mpegvideo,nut,rm,dv,mxf,gxf,yuv4mpegpipe";
+const BANNED_DEMUXERS = [
+  "hls",
+  "applehttp",
+  "dash",
+  "concat",
+  "ffconcat",
+  "image2",
+  "lavfi",
+  "tee",
+  "sdp",
+  "rtsp",
+  "data",
+  "subfile",
+  "crypto",
+];
+
 function makeFakeChild() {
   const proc = new EventEmitter() as EventEmitter & {
     stdout: PassThrough;
@@ -46,6 +64,22 @@ function makeFakeChild() {
     proc.killed = true;
     proc.stdout.end();
     proc.emit("close", null, "SIGTERM");
+  });
+  return proc;
+}
+
+function makeAsyncCloseChild() {
+  const proc = new EventEmitter() as EventEmitter & {
+    stdout: PassThrough;
+    stderr: PassThrough;
+    kill: ReturnType<typeof vi.fn>;
+    killed: boolean;
+  };
+  proc.stdout = new PassThrough();
+  proc.stderr = new PassThrough();
+  proc.killed = false;
+  proc.kill = vi.fn(() => {
+    proc.killed = true;
   });
   return proc;
 }
@@ -156,10 +190,23 @@ describe("ffmpeg-media: probe", () => {
         "-show_chapters",
         "-protocol_whitelist",
         "file,pipe",
+        "-format_whitelist",
+        EXPECTED_FORMAT_WHITELIST,
         "-i",
       ])
     );
-    const inputArg = args[args.indexOf("-i") + 1]!;
+    const inputIdx = args.indexOf("-i");
+    const formatWlIdx = args.indexOf("-format_whitelist");
+    const protoWlIdx = args.indexOf("-protocol_whitelist");
+    expect(formatWlIdx).toBeGreaterThanOrEqual(0);
+    expect(formatWlIdx).toBeLessThan(inputIdx);
+    expect(protoWlIdx).toBeGreaterThanOrEqual(0);
+    expect(protoWlIdx).toBeLessThan(inputIdx);
+    const demuxerList = (args[formatWlIdx + 1] as string).split(",");
+    for (const banned of BANNED_DEMUXERS) {
+      expect(demuxerList).not.toContain(banned);
+    }
+    const inputArg = args[inputIdx + 1]!;
     expect(inputArg.startsWith("file:")).toBe(true);
     expect(path.isAbsolute(inputArg.slice(5))).toBe(true);
   });
@@ -511,6 +558,8 @@ describe("ffmpeg-media: stream & process management", () => {
       "error",
       "-protocol_whitelist",
       "file,pipe",
+      "-format_whitelist",
+      EXPECTED_FORMAT_WHITELIST,
       "-ss",
       "42.5",
       "-i",
@@ -638,6 +687,149 @@ describe("ffmpeg-media: stream & process management", () => {
     expect(procs[2]!.kill).toHaveBeenCalled();
   });
 
+  it("enforces maxProcesses across stream, probe, and extractSubtitle", async () => {
+    const spawn = vi.fn(() => makeFakeChild() as any);
+    const execProcs: ReturnType<typeof makeAsyncCloseChild>[] = [];
+    const execFile = vi.fn(() => {
+      const c = makeAsyncCloseChild();
+      execProcs.push(c);
+      return c as any;
+    });
+
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: execFile as any,
+      spawn: spawn as any,
+      maxProcesses: 2,
+      platform: "win32",
+    });
+
+    const plan = { mode: "remux" as const, container: "mp4" as const, video: "copy" as const, audio: "copy" as const };
+    const s1 = media.stream("C:\\one.mkv", { plan });
+    const s2 = media.stream("C:\\two.mkv", { plan });
+
+    // Both probe() and extractSubtitle() must be refused while maxProcesses slots are full
+    const probeRefused = await media.probe("C:\\three.mkv");
+    expect(probeRefused).toEqual({ error: expect.stringMatching(/concurrent|max|too many/i) });
+    const subRefused = await media.extractSubtitle("C:\\three.mkv", 2);
+    expect(subRefused).toEqual({ error: expect.stringMatching(/concurrent|max|too many/i) });
+    expect(execFile).not.toHaveBeenCalled();
+
+    // Free all stream slots, then occupy maxProcesses slots with hanging probe + extractSubtitle
+    s1.kill();
+    s2.kill();
+
+    vi.useFakeTimers();
+    const p1 = media.probe("C:\\p1.mkv");
+    const p2 = media.extractSubtitle("C:\\p2.mkv", 2);
+    expect(execFile).toHaveBeenCalledTimes(2);
+
+    // 3rd call (probe, extractSubtitle, or stream) is refused
+    expect(await media.probe("C:\\p3.mkv")).toEqual({
+      error: expect.stringMatching(/concurrent|max|too many/i),
+    });
+    expect(await media.extractSubtitle("C:\\p3.mkv", 2)).toEqual({
+      error: expect.stringMatching(/concurrent|max|too many/i),
+    });
+    const blockedStream = media.stream("C:\\p3.mkv", { plan });
+    const streamErr = await new Promise<Error>((resolve) => {
+      blockedStream.stream.on("error", resolve);
+    });
+    expect(streamErr.message).toMatch(/concurrent|max|too many/i);
+    expect(execFile).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(2);
+
+    // Clean up pending execFile promises via timeout + close
+    await vi.advanceTimersByTimeAsync(60_000);
+    execProcs.forEach((c) => c.emit("close", null, "SIGTERM"));
+    await Promise.all([p1, p2]);
+  });
+
+  it("keeps killed children counted in maxProcesses until their close event (replacement, direct kill, and timeout)", async () => {
+    const procs: ReturnType<typeof makeAsyncCloseChild>[] = [];
+    const spawn = vi.fn(() => {
+      const c = makeAsyncCloseChild();
+      procs.push(c);
+      return c as any;
+    });
+    const execProcs: ReturnType<typeof makeAsyncCloseChild>[] = [];
+    const execFile = vi.fn(() => {
+      const c = makeAsyncCloseChild();
+      execProcs.push(c);
+      return c as any;
+    });
+
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: execFile as any,
+      spawn: spawn as any,
+      maxProcesses: 2,
+      platform: "win32",
+    });
+
+    const plan = { mode: "remux" as const, container: "mp4" as const, video: "copy" as const, audio: "copy" as const };
+
+    // 1. Stream replacement: killed child #0 stays counted until it emits 'close'
+    media.stream("C:\\a.mkv", { plan }); // procs[0] -> active=1
+    const h2 = media.stream("C:\\a.mkv", { start: 10, plan }); // kills procs[0] (no close yet), spawns procs[1] -> active=2
+    expect(procs[0]!.kill).toHaveBeenCalledTimes(1);
+    expect(spawn).toHaveBeenCalledTimes(2);
+
+    // While procs[0] has not emitted 'close', maxProcesses=2 is still full
+    const overflowStream = media.stream("C:\\b.mkv", { plan });
+    const overflowErr = await new Promise<Error>((resolve) => {
+      overflowStream.stream.on("error", resolve);
+    });
+    expect(overflowErr.message).toMatch(/concurrent|max|too many/i);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(await media.probe("C:\\b.mkv")).toEqual({
+      error: expect.stringMatching(/concurrent|max|too many/i),
+    });
+
+    // Once procs[0] emits 'close', active drops to 1 and b.mkv succeeds
+    procs[0]!.emit("close", null, "SIGTERM");
+    const h3 = media.stream("C:\\b.mkv", { plan }); // procs[2] -> active=2
+    expect(spawn).toHaveBeenCalledTimes(3);
+
+    // 2. Direct kill(): killed child stays counted until 'close'
+    h2.kill();
+    expect(procs[1]!.kill).toHaveBeenCalledTimes(1);
+    const stillBlocked = media.stream("C:\\c.mkv", { plan });
+    const blockedErr = await new Promise<Error>((resolve) => {
+      stillBlocked.stream.on("error", resolve);
+    });
+    expect(blockedErr.message).toMatch(/concurrent|max|too many/i);
+    expect(spawn).toHaveBeenCalledTimes(3);
+
+    procs[1]!.emit("close", null, "SIGTERM");
+    h3.kill();
+    procs[2]!.emit("close", null, "SIGTERM");
+
+    // 3. Timed-out probe child stays counted until 'close'
+    vi.useFakeTimers();
+    const timedProbe = media.probe("C:\\slow.mkv"); // execProcs[0] -> active=1
+    const activeStream = media.stream("C:\\d.mkv", { plan }); // procs[3] -> active=2
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(await timedProbe).toEqual({ error: expect.stringMatching(/timed out/i) });
+    expect(execProcs[0]!.kill).toHaveBeenCalledTimes(1);
+
+    // Still counted until execProcs[0] emits 'close'
+    expect(await media.extractSubtitle("C:\\d.mkv", 2)).toEqual({
+      error: expect.stringMatching(/concurrent|max|too many/i),
+    });
+    execProcs[0]!.emit("close", null, "SIGTERM");
+
+    // Now slot is free; clean up activeStream
+    activeStream.kill();
+    procs[3]!.emit("close", null, "SIGTERM");
+    const okStream = media.stream("C:\\e.mkv", { plan });
+    expect(spawn).toHaveBeenCalledTimes(5);
+    okStream.kill();
+    procs[4]!.emit("close", null, "SIGTERM");
+  });
+
   it("truncates stderr to the last 64 KB on stream failure", async () => {
     const child = makeFakeChild();
     const spawn = vi.fn(() => child as any);
@@ -684,6 +876,8 @@ describe("ffmpeg-media: extractSubtitle", () => {
       "error",
       "-protocol_whitelist",
       "file,pipe",
+      "-format_whitelist",
+      EXPECTED_FORMAT_WHITELIST,
       "-i",
       `file:${path.resolve("/videos/movie.mkv")}`,
       "-map",
@@ -841,6 +1035,98 @@ describe.skipIf(!hasRealFfmpeg)("ffmpeg-media: real FFmpeg smoke test", () => {
       expect(webmBytes.length).toBeGreaterThan(1000);
       // EBML header magic bytes: 0x1A 0x45 0xDF 0xA3
       expect(webmBytes.subarray(0, 4)).toEqual(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+
+      media.killAll();
+    } finally {
+      fs.rmSync(workDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("refuses temp .m3u8 and .ffconcat playlists without reading referenced local files", async () => {
+    const workDir = fs.mkdtempSync(path.join(tmpBase(), "ffmpeg-playlist-smoke-"));
+    const targetSrt = path.join(workDir, "secret.srt");
+    const targetMkv = path.join(workDir, "target.mkv");
+    const evilM3u8 = path.join(workDir, "evil.m3u8");
+    const evilFfconcat = path.join(workDir, "evil.ffconcat");
+
+    try {
+      fs.writeFileSync(targetSrt, "1\n00:00:00,000 --> 00:00:01,000\nSECRET_SUBTITLE_TEXT\n");
+      await new Promise<void>((resolve, reject) => {
+        nodeExecFile(
+          realFfmpegExe,
+          [
+            "-y",
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=64x64:rate=10",
+            "-i",
+            targetSrt,
+            "-c:v",
+            "libvpx-vp9",
+            "-deadline",
+            "realtime",
+            "-cpu-used",
+            "8",
+            "-c:s",
+            "srt",
+            targetMkv,
+          ],
+          (err) => (err ? reject(err) : resolve())
+        );
+      });
+
+      // Both playlists point to the valid local target.mkv.
+      // Without -format_whitelist before -i, ffprobe/ffmpeg open target.mkv and leak streams/subtitles.
+      fs.writeFileSync(
+        evilM3u8,
+        `#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n${targetMkv.replace(/\\/g, "/")}\n#EXT-X-ENDLIST\n`
+      );
+      fs.writeFileSync(evilFfconcat, "ffconcat version 1.0\nfile 'target.mkv'\n");
+
+      const media = createFfmpegMedia({
+        ffmpegPath: realFfmpegExe,
+        ffprobePath: realFfprobeExe,
+        execFile: nodeExecFile,
+        spawn: nodeSpawn,
+        platform: process.platform,
+      });
+
+      // Baseline: target.mkv itself works under the demuxer allowlist
+      const targetProbe = await media.probe(targetMkv);
+      expect("error" in targetProbe).toBe(false);
+      const targetSub = await media.extractSubtitle(targetMkv, 1);
+      expect("vtt" in targetSub && targetSub.vtt).toContain("SECRET_SUBTITLE_TEXT");
+
+      const remuxPlan = {
+        mode: "remux" as const,
+        container: "mp4" as const,
+        video: "copy" as const,
+        audio: null,
+      };
+
+      for (const evilPath of [evilM3u8, evilFfconcat]) {
+        const pRes = await media.probe(evilPath);
+        expect(pRes).toEqual({ error: expect.stringMatching(/whitelist/i) });
+
+        const sHandle = media.stream(evilPath, { plan: remuxPlan });
+        const sChunks: Buffer[] = [];
+        const sErr = await new Promise<Error | null>((resolve) => {
+          sHandle.stream.on("data", (c: Buffer) => sChunks.push(c));
+          sHandle.stream.on("error", (err) => resolve(err));
+          sHandle.stream.on("end", () => resolve(null));
+        });
+        expect(sChunks).toHaveLength(0);
+        expect(sErr).not.toBeNull();
+        expect(sErr!.message).toMatch(/whitelist/i);
+
+        const subRes = await media.extractSubtitle(evilPath, 1);
+        expect(subRes).toEqual({ error: expect.stringMatching(/whitelist/i) });
+      }
 
       media.killAll();
     } finally {

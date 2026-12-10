@@ -14,6 +14,10 @@ const REFUSED_FORMATS = new Set([
   "lavfi",
 ]);
 
+// Explicit demuxer allowlist verified against `ffmpeg -hide_banner -demuxers` (mpegps/vob omitted: absent in build, covered by mpeg).
+const FORMAT_WHITELIST =
+  "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,flv,mpegts,mpeg,ogg,wav,flac,mp3,aac,ac3,eac3,dts,truehd,w64,aiff,ape,wv,tta,caf,amr,m4v,h264,hevc,mpegvideo,nut,rm,dv,mxf,gxf,yuv4mpegpipe";
+
 const BITMAP_SUBTITLE_CODECS = new Set([
   "hdmv_pgs_subtitle",
   "dvd_subtitle",
@@ -331,19 +335,32 @@ export function createFfmpegMedia({
   }
 
   function runExecWithTimeout(bin, args, timeoutMs, maxBuffer, timeoutMessage) {
+    if (activeProcesses.size >= maxProcesses) {
+      return Promise.resolve({
+        error: `Too many concurrent media processes (max ${maxProcesses}).`,
+        limitExceeded: true,
+        stdout: "",
+        stderr: "",
+      });
+    }
+
     return new Promise((resolvePromise) => {
       let settled = false;
+      let timedOut = false;
       let child = null;
 
       const finish = (result) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        if (child) activeProcesses.delete(child);
+        if (child && typeof child.on !== "function") {
+          activeProcesses.delete(child);
+        }
         resolvePromise(result);
       };
 
       const timer = setTimeout(() => {
+        timedOut = true;
         try {
           child?.kill?.();
         } catch {
@@ -358,6 +375,9 @@ export function createFfmpegMedia({
           args,
           { timeout: timeoutMs, maxBuffer, windowsHide: true, shell: false },
           (err, stdout, stderr) => {
+            if (child && !timedOut) {
+              activeProcesses.delete(child);
+            }
             finish({
               error: err ? err.message || "Process failed." : null,
               stdout: typeof stdout === "string" ? stdout : String(stdout ?? ""),
@@ -365,7 +385,16 @@ export function createFfmpegMedia({
             });
           }
         );
-        if (child) activeProcesses.add(child);
+        if (child && !settled) {
+          activeProcesses.add(child);
+          if (typeof child.on === "function") {
+            const release = () => activeProcesses.delete(child);
+            child.once("close", release);
+            child.once("error", () => {
+              if (!timedOut) release();
+            });
+          }
+        }
       } catch (err) {
         finish({ error: err?.message || "Failed to start process.", stdout: "", stderr: "" });
       }
@@ -387,6 +416,8 @@ export function createFfmpegMedia({
       "-hide_banner",
       "-protocol_whitelist",
       "file,pipe",
+      "-format_whitelist",
+      FORMAT_WHITELIST,
       "-print_format",
       "json",
       "-show_format",
@@ -405,6 +436,7 @@ export function createFfmpegMedia({
     );
 
     if (res.timedOut) return { error: "Media probe timed out." };
+    if (res.limitExceeded) return { error: res.error };
     if (res.error) {
       return { error: res.stderr.trim() || "Could not probe media file." };
     }
@@ -565,7 +597,16 @@ export function createFfmpegMedia({
       };
     }
 
-    const args = ["-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file,pipe"];
+    const args = [
+      "-nostdin",
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-protocol_whitelist",
+      "file,pipe",
+      "-format_whitelist",
+      FORMAT_WHITELIST,
+    ];
     if (typeof start === "number" && Number.isFinite(start) && start > 0) {
       args.push("-ss", String(start));
     }
@@ -636,16 +677,20 @@ export function createFfmpegMedia({
     let intentionallyKilled = false;
     let finished = false;
 
-    const cleanup = () => {
-      activeProcesses.delete(child);
+    const detachStream = () => {
       if (streamsByPath.get(key) === entry) streamsByPath.delete(key);
+    };
+
+    const releaseProcess = () => {
+      activeProcesses.delete(child);
+      detachStream();
     };
 
     const kill = () => {
       if (finished) return;
       intentionallyKilled = true;
       finished = true;
-      cleanup();
+      detachStream();
       try {
         child.kill();
       } catch {
@@ -667,16 +712,18 @@ export function createFfmpegMedia({
     child.stdout?.pipe(out, { end: false });
 
     child.on("error", (err) => {
+      if (!intentionallyKilled) activeProcesses.delete(child);
       if (finished) return;
       finished = true;
-      cleanup();
+      detachStream();
       if (!out.destroyed) out.destroy(new Error(err?.message || "Failed to run FFmpeg."));
     });
 
     child.on("close", (code) => {
+      // Keep killed processes counted until OS exit ('close') so maxProcesses is never exceeded.
+      releaseProcess();
       if (finished) return;
       finished = true;
-      cleanup();
       if (intentionallyKilled || code === 0) {
         if (!out.destroyed) out.end();
       } else {
@@ -717,6 +764,8 @@ export function createFfmpegMedia({
       "error",
       "-protocol_whitelist",
       "file,pipe",
+      "-format_whitelist",
+      FORMAT_WHITELIST,
       "-i",
       `file:${absPath}`,
       "-map",
@@ -735,6 +784,7 @@ export function createFfmpegMedia({
     );
 
     if (res.timedOut) return { error: "Subtitle extraction timed out." };
+    if (res.limitExceeded) return { error: res.error };
     if (res.error) {
       if (BITMAP_ERR_RE.test(res.stderr)) {
         return { error: "Picture-based subtitles are not supported yet." };
@@ -755,9 +805,11 @@ export function createFfmpegMedia({
       } catch {
         // ignore kill failure
       }
+      if (typeof child?.on !== "function") {
+        activeProcesses.delete(child);
+      }
     }
     streamsByPath.clear();
-    activeProcesses.clear();
   }
 
   return {
