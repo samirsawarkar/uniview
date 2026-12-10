@@ -105,13 +105,12 @@ describe('text-search', () => {
     Element.prototype.scrollIntoView = scrollSpy;
 
     const res = highlightRanges(root, 'Hello', { currentIndex: 0 });
-    expect(res.marks).toHaveLength(4);
-    expect(res.marks[0]?.textContent).toBe('Hel');
-    expect(res.marks[1]?.textContent).toBe('lo');
-    expect(res.marks[0]?.classList.contains('uv-find-current')).toBe(true);
-    expect(res.marks[1]?.classList.contains('uv-find-current')).toBe(true);
-    expect(res.marks[2]?.classList.contains('uv-find-current')).toBe(false);
-    expect(res.marks[3]?.classList.contains('uv-find-current')).toBe(false);
+    // One entry per complete match, so a viewer's "n of N" counts matches, not segments.
+    expect(res.marks).toHaveLength(2);
+    expect(res.hitMarks.map((g) => g.map((m) => m.textContent).join('|'))).toEqual(['Hel|lo', 'Hel|lo']);
+    expect(root.querySelectorAll('mark.uv-find-current')).toHaveLength(2);
+    expect(res.hitMarks[0]!.every((m) => m.classList.contains('uv-find-current'))).toBe(true);
+    expect(res.hitMarks[1]!.some((m) => m.classList.contains('uv-find-current'))).toBe(false);
     expect(scrollSpy).toHaveBeenCalledTimes(1);
     expect(scrollSpy.mock.instances[0]).toBe(res.marks[0]);
   });
@@ -121,9 +120,10 @@ describe('text-search', () => {
     root.innerHTML = '<p><span>H</span><b>e</b><i>llo</i></p>';
 
     const res = highlightRanges(root, 'Hello');
-    expect(res.marks).toHaveLength(3);
-    expect(res.marks.map((m) => m.textContent).join('')).toBe('Hello');
-    expect(res.marks.every((m) => m.classList.contains('uv-find-current'))).toBe(true);
+    expect(res.marks).toHaveLength(1);
+    expect(res.hitMarks[0]!.map((m) => m.textContent).join('')).toBe('Hello');
+    expect(res.hitMarks[0]!.every((m) => m.classList.contains('uv-find-current'))).toBe(true);
+    expect(res.hitMarks[0]!.every((m) => m.dataset.hit === '0')).toBe(true);
   });
 
   it('highlightRanges does not match across block boundaries', () => {
