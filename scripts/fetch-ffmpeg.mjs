@@ -22,7 +22,7 @@ const ASSET = "ffmpeg-n8.1.4-6-gb017be31ff-win64-lgpl-shared-8.1.zip";
 const URL = `https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/${TAG}/${ASSET}`;
 const SHA256 = "e049b54216721009e113c226bbe8f9f851fc3110d999cfe35f9dcb8099bcf15b";
 const LICENSE = "LGPL-2.1+";
-const BUILD_SOURCE_URL = "https://github.com/BtbN/FFmpeg-Builds";
+const BUILD_SOURCE_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds";
 const FFMPEG_SOURCE_URL = "https://ffmpeg.org/download.html";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

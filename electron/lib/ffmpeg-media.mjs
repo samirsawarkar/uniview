@@ -117,28 +117,29 @@ function isAudioDirectSupported(codec, caps, isWav) {
   }
 }
 
-function pickTranscodeEncoder(platform, caps, encoders) {
-  let order;
-  if (platform === "win32") {
-    order = ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libvpx-vp9"];
-  } else if (platform === "darwin") {
-    order = ["h264_videotoolbox", "libvpx-vp9"];
-  } else {
-    order = ["h264_nvenc", "h264_qsv", "h264_amf", "libvpx-vp9"];
-  }
+const DEFAULT_ENCODER_ORDER = [
+  "h264_nvenc",
+  "h264_qsv",
+  "h264_amf",
+  "h264_mf",
+  "libopenh264",
+  "libvpx-vp9",
+];
+const DARWIN_ENCODER_ORDER = ["h264_videotoolbox", "libopenh264", "libvpx-vp9"];
 
-  const available = Array.isArray(encoders) ? new Set(encoders) : null;
+function pickTranscodeEncoder(platform, caps, encoders) {
+  if (!Array.isArray(encoders) || encoders.length === 0) return null;
+  const order = platform === "darwin" ? DARWIN_ENCODER_ORDER : DEFAULT_ENCODER_ORDER;
+  const available = new Set(encoders);
   for (const enc of order) {
     if (enc === "libvpx-vp9") {
       if (!caps.webm) continue;
     } else if (!caps.mp4) {
       continue;
     }
-    if (available && !available.has(enc)) continue;
-    if (!available && enc !== "libvpx-vp9") continue;
-    return enc;
+    if (available.has(enc)) return enc;
   }
-  return caps.webm ? "libvpx-vp9" : "h264_mf";
+  return null;
 }
 
 function pickMp4Audio(audioStream, caps) {
@@ -236,6 +237,13 @@ export function planPlayback(probe, caps = {}, options = {}) {
       };
     }
 
+    if (!normCaps.mp4 && !normCaps.webm) {
+      return {
+        mode: "unsupported",
+        reason: "No supported output container is available for playback.",
+      };
+    }
+
     const container = normCaps.mp4 ? "mp4" : "webm";
     return {
       mode: "transcode",
@@ -268,6 +276,13 @@ export function planPlayback(probe, caps = {}, options = {}) {
     normCaps,
     options?.encoders ?? caps?.encoders
   );
+
+  if (!encoder) {
+    return {
+      mode: "unsupported",
+      reason: "No supported video encoder is available for transcoding.",
+    };
+  }
 
   if (encoder === "libvpx-vp9") {
     return {
@@ -525,6 +540,13 @@ export function createFfmpegMedia({
     if (typeof filePath !== "string" || filePath.trim().length === 0) {
       return { stream: makeErroredStream("Invalid media file path."), contentType: mimeType, kill() {} };
     }
+    if (plan?.mode === "unsupported") {
+      return {
+        stream: makeErroredStream(plan.reason || "Playback is not supported for this media file."),
+        contentType: "",
+        kill() {},
+      };
+    }
     if (!plan || (plan.container !== "mp4" && plan.container !== "webm")) {
       return { stream: makeErroredStream("Invalid playback plan."), contentType: mimeType, kill() {} };
     }
@@ -578,10 +600,11 @@ export function createFfmpegMedia({
           "-b:v",
           "0",
           "-crf",
-          "32",
-          "-vf",
-          "scale='min(1920,iw)':-2"
+          "32"
         );
+      }
+      if (plan.video === "libvpx-vp9" || plan.video === "libopenh264") {
+        args.push("-vf", "scale='min(1920,iw)':-2");
       }
       args.push("-pix_fmt", "yuv420p");
     }

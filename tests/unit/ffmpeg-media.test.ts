@@ -333,43 +333,71 @@ describe("ffmpeg-media: planPlayback & encoders", () => {
     });
   });
 
-  it("respects encoder preference order on Windows and macOS and falls back to libvpx-vp9", async () => {
+  it("respects encoder preference order (default with darwin override), includes libopenh264, and falls back to libvpx-vp9", async () => {
     const avi = await probeFrom("avi-xvid-mp3.json");
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
-        encoders: ["libvpx-vp9", "h264_mf", "h264_amf", "h264_qsv", "h264_nvenc"],
+        encoders: ["libvpx-vp9", "libopenh264", "h264_mf", "h264_amf", "h264_qsv", "h264_nvenc"],
         platform: "win32",
       })
     ).toEqual({ mode: "transcode", container: "mp4", video: "h264_nvenc", audio: "copy" });
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
-        encoders: ["libvpx-vp9", "h264_mf", "h264_amf", "h264_qsv"],
+        encoders: ["libvpx-vp9", "libopenh264", "h264_mf", "h264_amf", "h264_qsv"],
         platform: "win32",
       })
     ).toEqual({ mode: "transcode", container: "mp4", video: "h264_qsv", audio: "copy" });
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
-        encoders: ["libvpx-vp9", "h264_mf", "h264_amf"],
+        encoders: ["libvpx-vp9", "libopenh264", "h264_mf", "h264_amf"],
         platform: "win32",
       })
     ).toEqual({ mode: "transcode", container: "mp4", video: "h264_amf", audio: "copy" });
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
-        encoders: ["libvpx-vp9", "h264_mf", "h264_videotoolbox"],
+        encoders: ["libvpx-vp9", "libopenh264", "h264_mf", "h264_videotoolbox"],
         platform: "win32",
       })
     ).toEqual({ mode: "transcode", container: "mp4", video: "h264_mf", audio: "copy" });
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
-        encoders: ["libvpx-vp9", "h264_mf", "h264_videotoolbox"],
+        encoders: ["libvpx-vp9", "libopenh264"],
+        platform: "win32",
+      })
+    ).toEqual({ mode: "transcode", container: "mp4", video: "libopenh264", audio: "copy" });
+
+    expect(
+      planPlayback(avi, DEFAULT_CAPS, {
+        encoders: ["libvpx-vp9", "libopenh264"],
+        platform: "linux",
+      })
+    ).toEqual({ mode: "transcode", container: "mp4", video: "libopenh264", audio: "copy" });
+
+    expect(
+      planPlayback(avi, DEFAULT_CAPS, {
+        encoders: ["libvpx-vp9", "libopenh264", "h264_mf", "h264_videotoolbox"],
         platform: "darwin",
       })
     ).toEqual({ mode: "transcode", container: "mp4", video: "h264_videotoolbox", audio: "copy" });
+
+    expect(
+      planPlayback(avi, DEFAULT_CAPS, {
+        encoders: ["libvpx-vp9", "libopenh264", "h264_nvenc"],
+        platform: "darwin",
+      })
+    ).toEqual({ mode: "transcode", container: "mp4", video: "libopenh264", audio: "copy" });
+
+    expect(
+      planPlayback(avi, { ...DEFAULT_CAPS, mp4: false }, {
+        encoders: ["libopenh264", "libvpx-vp9", "libopus"],
+        platform: "win32",
+      })
+    ).toEqual({ mode: "transcode", container: "webm", video: "libvpx-vp9", audio: "opus" });
 
     expect(
       planPlayback(avi, DEFAULT_CAPS, {
@@ -377,6 +405,44 @@ describe("ffmpeg-media: planPlayback & encoders", () => {
         platform: "win32",
       })
     ).toEqual({ mode: "transcode", container: "webm", video: "libvpx-vp9", audio: "opus" });
+  });
+
+  it("returns unsupported when no reported encoder matches and stream() refuses unsupported plans", async () => {
+    const avi = await probeFrom("avi-xvid-mp3.json");
+
+    const emptyEncodersPlan = planPlayback(avi, DEFAULT_CAPS, { encoders: [], platform: "win32" });
+    expect(emptyEncodersPlan).toEqual({ mode: "unsupported", reason: expect.any(String) });
+
+    const missingEncodersPlan = planPlayback(avi, DEFAULT_CAPS, { platform: "win32" });
+    expect(missingEncodersPlan).toEqual({ mode: "unsupported", reason: expect.any(String) });
+
+    const mismatchCapsPlan = planPlayback(
+      avi,
+      { ...DEFAULT_CAPS, mp4: false, webm: true },
+      { encoders: ["libopenh264"], platform: "win32" }
+    );
+    expect(mismatchCapsPlan).toEqual({ mode: "unsupported", reason: expect.any(String) });
+
+    const spawn = vi.fn();
+    const execFile = makeExecFileMock({ encodersOutput: "Encoders:\n ------\n" });
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: execFile as any,
+      spawn: spawn as any,
+      platform: "win32",
+    });
+
+    await media.encoders();
+    const mediaPlan = media.planPlayback(avi, DEFAULT_CAPS);
+    expect(mediaPlan).toEqual({ mode: "unsupported", reason: expect.any(String) });
+
+    const handle = media.stream("C:\\videos\\old.avi", { plan: mediaPlan });
+    const err = await new Promise<Error>((resolve) => {
+      handle.stream.on("error", resolve);
+    });
+    expect(err.message.length).toBeGreaterThan(0);
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it("parses and caches encoders() once", async () => {
@@ -503,6 +569,34 @@ describe("ffmpeg-media: stream & process management", () => {
     expect(vfValue).toContain("1920");
     expect(args).toContain("libopus");
     expect(args).toContain("webm");
+    expect(args[args.length - 1]).toBe("pipe:1");
+  });
+
+  it("builds libopenh264 software transcode args into fragmented mp4 with scale <= 1920 and yuv420p", () => {
+    const spawn = vi.fn((_bin: string, _args: string[], opts: any) => {
+      expect(opts?.shell).not.toBe(true);
+      return makeFakeChild() as any;
+    });
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: vi.fn() as any,
+      spawn: spawn as any,
+    });
+
+    const res = media.stream("/videos/uhd.avi", {
+      start: 0,
+      plan: { mode: "transcode", container: "mp4", video: "libopenh264", audio: "copy" },
+    });
+
+    expect(res.contentType).toBe("video/mp4");
+    const args = spawn.mock.calls[0]![1] as string[];
+    expect(args).toContain("libopenh264");
+    expect(args).toContain("-pix_fmt");
+    expect(args).toContain("yuv420p");
+    expect(args).toContain("-vf");
+    expect(args[args.indexOf("-vf") + 1]).toContain("1920");
+    expect(args).toContain("frag_keyframe+empty_moov+default_base_moof");
     expect(args[args.length - 1]).toBe("pipe:1");
   });
 
@@ -689,6 +783,7 @@ describe.skipIf(!hasRealFfmpeg)("ffmpeg-media: real FFmpeg smoke test", () => {
       expect(probe.audio[0]?.codec).toBe("aac");
 
       const encs = await media.encoders();
+      expect(encs).toContain("libopenh264");
       expect(encs).toContain("libvpx-vp9");
 
       // Remux vp9+aac MKV into fragmented MP4
@@ -711,10 +806,29 @@ describe.skipIf(!hasRealFfmpeg)("ffmpeg-media: real FFmpeg smoke test", () => {
       expect(mp4Bytes.length).toBeGreaterThan(1000);
       expect(mp4Bytes.subarray(4, 8).toString("ascii")).toBe("ftyp");
 
-      // Transcode via libvpx-vp9 into WebM when vp9 is unsupported by renderer
+      // Software transcode via libopenh264 into fragmented MP4 when vp9 is unsupported
+      const h264TranscodePlan = planPlayback(probe, { ...DEFAULT_CAPS, vp9: false }, { encoders: ["libopenh264", "libvpx-vp9"] });
+      expect(h264TranscodePlan).toEqual({
+        mode: "transcode",
+        container: "mp4",
+        video: "libopenh264",
+        audio: "copy",
+      });
+
+      const h264Trans = media.stream(srcMkv, { plan: h264TranscodePlan });
+      const h264Chunks: Buffer[] = [];
+      await new Promise<void>((resolve, reject) => {
+        h264Trans.stream.on("data", (c: Buffer) => h264Chunks.push(c));
+        h264Trans.stream.on("end", resolve);
+        h264Trans.stream.on("error", reject);
+      });
+      const h264Mp4Bytes = Buffer.concat(h264Chunks);
+      expect(h264Mp4Bytes.length).toBeGreaterThan(1000);
+      expect(h264Mp4Bytes.subarray(4, 8).toString("ascii")).toBe("ftyp");
+
+      // Transcode via libvpx-vp9 into WebM when vp9 is unsupported by renderer and only libvpx-vp9 is available
       const transcodePlan = planPlayback(probe, { ...DEFAULT_CAPS, vp9: false }, { encoders: ["libvpx-vp9"] });
-      expect(transcodePlan.mode).toBe("transcode");
-      expect(transcodePlan.video).toBe("libvpx-vp9");
+      expect(transcodePlan).toMatchObject({ mode: "transcode", video: "libvpx-vp9" });
 
       const trans = media.stream(srcMkv, { plan: transcodePlan });
       const webmChunks: Buffer[] = [];

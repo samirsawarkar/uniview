@@ -69,12 +69,17 @@ export interface PlaybackCaps {
   encoders?: string[];
 }
 
-export interface Plan {
-  mode: "direct" | "remux" | "transcode";
-  container: "mp4" | "webm";
-  video: "copy" | string | null;
-  audio: "copy" | "aac" | "opus" | null;
-}
+export type Plan =
+  | {
+      mode: "direct" | "remux" | "transcode";
+      container: "mp4" | "webm";
+      video: "copy" | string | null;
+      audio: "copy" | "aac" | "opus" | null;
+    }
+  | {
+      mode: "unsupported";
+      reason: string;
+    };
 
 export interface PlanOptions {
   encoders?: string[];
