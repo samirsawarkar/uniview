@@ -301,6 +301,13 @@ export class RemoteHost {
     return this.call("info").then((r) => r.json);
   }
 
+  /** Forget: drop the session and stop rediscovery from saving the host back. */
+  close() {
+    this.#session = null;
+    this.#sessionPromise = null;
+    this.onHostsChanged = undefined;
+  }
+
   list(root, path) {
     return this.call("list", { root, path }).then((r) => r.json.entries);
   }

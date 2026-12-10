@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { CorruptFileError } from "../core/errors";
 import { Loading, Spacer, Toolbar, useLoad, useReady } from "./common";
+import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
-export default function ImageViewer({ source, detection, onReady }: ViewerProps) {
+export default function ImageViewer({ source, detection, onReady, active = true }: ViewerProps) {
   const url = useLoad(() => source.url(), [source]);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -14,6 +15,7 @@ export default function ImageViewer({ source, detection, onReady }: ViewerProps)
       label={detection.label}
       natural={natural}
       onReady={onReady}
+      active={active}
       render={(style) => (
         <img
           src={url}
@@ -29,15 +31,18 @@ export default function ImageViewer({ source, detection, onReady }: ViewerProps)
 }
 
 /** Fit, zoom, pan and rotate any image-like content. */
-export function ZoomStage({ label, natural, onReady, render }: {
+export function ZoomStage({ label, natural, onReady, render, active = true }: {
   label: string;
   natural: { w: number; h: number } | null;
   onReady: () => void;
   render: (style: React.CSSProperties) => React.ReactNode;
+  active?: boolean;
 }) {
   const [zoom, setZoom] = useState<"fit" | number>("fit");
   const [rotation, setRotation] = useState(0);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panStart = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
   const stage = useRef<HTMLDivElement>(null);
   useReady(!!natural, onReady);
 
@@ -55,10 +60,48 @@ export function ZoomStage({ label, natural, onReady, render }: {
   const fit = natural && box.w ? Math.min(1, (box.w - 24) / nw, (box.h - 24) / nh) : 1;
   const scale = zoom === "fit" ? fit : zoom;
 
-  const onWheel = (e: React.WheelEvent) => {
-    if (!e.ctrlKey && !e.metaKey) return;
-    e.preventDefault();
-    setZoom(Math.min(16, Math.max(0.05, scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15))));
+  useZoomGestures(stage, {
+    zoom: scale,
+    setZoom: (z) => setZoom(typeof z === "function" ? z(scale) : z),
+    min: 0.05,
+    max: 16,
+    fit,
+    onResetToFit: () => setZoom("fit"),
+    enabled: active,
+  });
+
+  const isLarger = !!natural && (nw * scale > box.w || nh * scale > box.h);
+
+  useEffect(() => {
+    if (!isPanning) return;
+    const onMouseMove = (e: MouseEvent) => {
+      if (!panStart.current || !stage.current) return;
+      const dx = e.clientX - panStart.current.x;
+      const dy = e.clientY - panStart.current.y;
+      stage.current.scrollLeft = panStart.current.sl - dx;
+      stage.current.scrollTop = panStart.current.st - dy;
+    };
+    const onMouseUp = () => {
+      panStart.current = null;
+      setIsPanning(false);
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [isPanning]);
+
+  const onMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || !isLarger || !stage.current) return;
+    panStart.current = {
+      x: e.clientX,
+      y: e.clientY,
+      sl: stage.current.scrollLeft,
+      st: stage.current.scrollTop,
+    };
+    setIsPanning(true);
   };
 
   const w = natural ? natural.w * scale : undefined;
@@ -74,7 +117,16 @@ export function ZoomStage({ label, natural, onReady, render }: {
         <Spacer />
         <span className="muted small">{label}{natural ? ` · ${natural.w} × ${natural.h}` : ""}</span>
       </Toolbar>
-      <div className="scroll stage checker" ref={stage} onWheel={onWheel}>
+      <div
+        className="scroll stage checker"
+        ref={stage}
+        onMouseDown={onMouseDown}
+        style={{
+          cursor: isLarger ? (isPanning ? "grabbing" : "grab") : undefined,
+          userSelect: isPanning ? "none" : undefined,
+          touchAction: "pan-x pan-y",
+        }}
+      >
         <div className="stage-inner" style={{ width: rotated ? h : w, height: rotated ? w : h }}>
           {render({ width: w, height: h, transform: `rotate(${rotation}deg)`, maxWidth: "none" })}
         </div>

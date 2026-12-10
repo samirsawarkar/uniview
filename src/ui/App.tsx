@@ -561,6 +561,7 @@ export function App() {
     <div className="app">
       <header className="chrome">
         <div className="tabstrip" role="tablist" aria-label="Open files">
+          <div className="tabscroll">
           {tabs.map((t) => (
             <div
               key={t.id}
@@ -576,6 +577,7 @@ export function App() {
               <button className="tab-close" aria-label={`Close ${t.source?.name ?? "tab"}`} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
             </div>
           ))}
+          </div>
           <button className="tab-new" onClick={newTab} aria-label="New tab" title="New tab (Ctrl+T)">+</button>
           <button className="top-open" onClick={pick} title="Open files (Ctrl+O)">Open</button>
         </div>
@@ -620,8 +622,8 @@ export function App() {
                 onOpen={(f) => openFiles(f, false)}
                 active={t.id === activeId}
               />
-            ) : t.page?.kind === "sharing" && (bridge.share || (window as any).uniview?.share) ? (
-              <SharingPanel share={bridge.share || (window as any).uniview?.share} />
+            ) : t.page?.kind === "sharing" && bridge.share ? (
+              <SharingPanel share={bridge.share} />
             ) : t.page?.kind === "agents" ? (
               <AgentsPanel agents={bridge.agents} />
             ) : t.page?.kind === "remote" && bridge.remoteTransport && hostFor(t.page.hostId) ? (
@@ -637,7 +639,7 @@ export function App() {
                 recents={recents}
                 canReopen={!!bridge.openPath}
                 hosts={hosts}
-                canShare={Boolean(hasElectronApi() && (bridge.share || (window as any).uniview?.share))}
+                canShare={Boolean(hasElectronApi() && bridge.share)}
                 onPick={pick}
                 onReopen={reopenRecent}
                 onForget={(r) => setRecents(forgetRecent(r))}
@@ -646,6 +648,10 @@ export function App() {
                 onForgetHost={(hostId) => {
                   disconnect(hostId);
                   setHosts(forgetHost(hostId));
+                  // Close tabs browsing that computer rather than leaving them on Home.
+                  for (const t of tabsRef.current) {
+                    if (t.page?.kind === "remote" && t.page.hostId === hostId) closeTab(t.id);
+                  }
                 }}
                 onOpenSharing={() => openPage({ kind: "sharing" }, true)}
               />
@@ -1035,7 +1041,7 @@ function Home({
       )}
 
       {/* ponytail: Phone sharing row does not probe network or active peer count on Home; upgrade: show live connected phone badge if desired */}
-      {(canShare ?? Boolean(hasElectronApi() && (window as any).uniview?.share)) && onOpenSharing && (
+      {(canShare ?? hasElectronApi()) && onOpenSharing && (
         <div className="home-agents-row" aria-label="Phone">
           <div className="home-agent-item">
             <span className="home-agent-name">Phone</span>

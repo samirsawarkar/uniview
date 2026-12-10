@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type { Detection } from "../core/types";
 import { CorruptFileError } from "../core/errors";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
 import { DEFAULT_COL_W, parseSpreadsheet, type ParsedSheet, type SheetMerge } from "./sheet-parse";
 import type { SheetWorkerRequest, SheetWorkerResponse } from "./sheet.worker";
+import { ZoomWrapper } from "./ZoomWrapper";
 import type { ViewerProps } from "./types";
 
 const ROW_H = 24;
@@ -130,17 +131,17 @@ export function parseWorkbook(
   });
 }
 
-export default function SheetViewer({ source, detection, onReady }: ViewerProps) {
+export default function SheetViewer({ source, detection, onReady, active = true }: ViewerProps) {
   const sheets = useLoad(async (signal) => {
     const buf = await readAllChecked(source, signal, 256 * 1024 * 1024);
     return parseWorkbook(buf, detection, signal);
   }, [source]);
-  const [active, setActive] = useState(0);
+  const [activeTab, setActiveTab] = useState(0);
   const grids = useMemo(() => (sheets ? sheets.map(toGrid) : []), [sheets]);
   useReady(!!sheets, onReady);
   if (!sheets) return <Loading label="Reading workbook…" />;
-  const activeSheet = sheets[Math.min(active, sheets.length - 1)];
-  const grid = grids[Math.min(active, grids.length - 1)];
+  const activeSheet = sheets[Math.min(activeTab, sheets.length - 1)];
+  const grid = grids[Math.min(activeTab, grids.length - 1)];
   return (
     <div className="viewer sheet-viewer">
       <Toolbar>
@@ -149,11 +150,11 @@ export default function SheetViewer({ source, detection, onReady }: ViewerProps)
         <span className="muted small">{detection.label}</span>
       </Toolbar>
       <SheetTruncatedNotice sheet={activeSheet} />
-      {grid && grid.rows > 0 ? <VirtualGrid key={active} grid={grid} /> : <div className="center-msg">This sheet is empty.</div>}
+      {grid && grid.rows > 0 ? <VirtualGrid key={activeTab} grid={grid} active={active} /> : <div className="center-msg">This sheet is empty.</div>}
       {grids.length > 1 && (
         <div className="sheet-tabs" role="tablist">
           {grids.map((g, i) => (
-            <button key={g.name} role="tab" aria-selected={i === active} className={i === active ? "active" : ""} onClick={() => setActive(i)}>{g.name}</button>
+            <button key={g.name} role="tab" aria-selected={i === activeTab} className={i === activeTab ? "active" : ""} onClick={() => setActiveTab(i)}>{g.name}</button>
           ))}
         </div>
       )}
@@ -173,7 +174,7 @@ function colName(c: number): string {
 }
 
 /** Renders only the visible window of cells, so million-row sheets scroll smoothly. */
-export function VirtualGrid({ grid }: { grid: Grid }) {
+export function VirtualGrid({ grid, active = true }: { grid: Grid; active?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, left: 0, w: 800, h: 600 });
   const offsets = useMemo(() => {
@@ -205,7 +206,7 @@ export function VirtualGrid({ grid }: { grid: Grid }) {
   c0 = Math.max(0, c0 - 2);
   c1 = Math.min(grid.cols, c1 + 2);
 
-  const cells = [];
+  const cells: ReactElement[] = [];
   const merges = grid.merges ?? [];
   const covered = new Set<string>();
 
@@ -256,27 +257,35 @@ export function VirtualGrid({ grid }: { grid: Grid }) {
       );
     }
   }
-  const colHeads = [];
+  const colHeads: ReactElement[] = [];
   for (let c = c0; c < c1; c++) colHeads.push(<div key={c} className="col-head" style={{ left: offsets[c], width: grid.colWidth(c) }}>{colName(c)}</div>);
-  const rowHeads = [];
+  const rowHeads: ReactElement[] = [];
   for (let r = r0; r < r1; r++) rowHeads.push(<div key={r} className="row-head" style={{ top: r * ROW_H }}>{r + 1}</div>);
 
   return (
-    <div
+    <ZoomWrapper
       className="grid-scroll"
-      ref={ref}
+      containerRef={ref}
       onScroll={(e) => {
         const { scrollTop, scrollLeft } = e.currentTarget;
         setView((v) => ({ ...v, top: scrollTop, left: scrollLeft }));
       }}
-      data-testid="sheet-grid"
+      dataTestId="sheet-grid"
+      active={active}
     >
-      <div className="grid-canvas" style={{ width: totalW + ROWNUM_W, height: totalH + HEADER_H }}>
-        <div className="grid-cols" style={{ top: view.top, left: ROWNUM_W, width: totalW }}>{colHeads}</div>
-        <div className="grid-rows" style={{ left: view.left, top: HEADER_H, height: totalH }}>{rowHeads}</div>
-        <div className="grid-corner" style={{ top: view.top, left: view.left }} />
-        <div className="grid-cells" style={{ top: HEADER_H, left: ROWNUM_W, width: totalW, height: totalH }}>{cells}</div>
-      </div>
-    </div>
+      {(zoom) => {
+        const z = zoom || 1;
+        const stickyTop = view.top / z;
+        const stickyLeft = view.left / z;
+        return (
+          <div className="grid-canvas" style={{ width: totalW + ROWNUM_W, height: totalH + HEADER_H }}>
+            <div className="grid-cols" style={{ top: stickyTop, left: ROWNUM_W, width: totalW }}>{colHeads}</div>
+            <div className="grid-rows" style={{ left: stickyLeft, top: HEADER_H, height: totalH }}>{rowHeads}</div>
+            <div className="grid-corner" style={{ top: stickyTop, left: stickyLeft }} />
+            <div className="grid-cells" style={{ top: HEADER_H, left: ROWNUM_W, width: totalW, height: totalH }}>{cells}</div>
+          </div>
+        );
+      }}
+    </ZoomWrapper>
   );
 }

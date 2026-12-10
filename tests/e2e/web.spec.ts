@@ -231,3 +231,154 @@ test("a recently opened image shows in the recent list on the home page", async 
   await page.locator(".tab-new").click();
   await expect(page.locator(".recents .recent").filter({ hasText: "notes.md" })).toBeVisible();
 });
+
+test("Ctrl+wheel zooms an image", async ({ page }) => {
+  await open(page, "pixel.png");
+  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  await expect(zoomBtn).toBeVisible();
+  const initPercent = parseInt(await zoomBtn.innerText(), 10);
+  const stage = panel(page).locator(".image-viewer .stage");
+  await stage.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeGreaterThan(initPercent);
+});
+
+test("Ctrl+wheel zooms a PDF", async ({ page }) => {
+  await open(page, "report.pdf");
+  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  await expect(zoomBtn).toBeVisible();
+  const initPercent = parseInt(await zoomBtn.innerText(), 10);
+  const pages = panel(page).locator(".pdf-pages");
+  await pages.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeGreaterThan(initPercent);
+});
+
+test("Ctrl+wheel zooms a text file", async ({ page }) => {
+  await open(page, "notes.md");
+  const zoomContent = panel(page).locator(".zoom-content");
+  await expect(zoomContent).toBeVisible();
+  const scroll = panel(page).locator(".scroll");
+  await scroll.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => {
+    const z = await zoomContent.evaluate((el) => getComputedStyle(el).zoom);
+    return parseFloat(z);
+  }).toBeGreaterThan(1.0);
+});
+
+test("Ctrl+wheel over the tab bar cannot change browser page zoom", async ({ page }) => {
+  await open(page, "pixel.png");
+  const before = await page.evaluate(() => ({ dpr: window.devicePixelRatio, width: window.innerWidth }));
+  await page.getByRole("tablist", { name: "Open files" }).hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, -120);
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up("Control");
+  const after = await page.evaluate(() => ({ dpr: window.devicePixelRatio, width: window.innerWidth }));
+  expect(after).toEqual(before);
+});
+
+test("keyboard zoom leaves a hidden tab alone", async ({ page }) => {
+  await open(page, "pixel.png");
+  await open(page, "notes.md");
+  const hiddenZoom = page.locator(".tab-panel[hidden]").getByTitle("Fit to window");
+  const start = await hiddenZoom.innerText();
+  await panel(page).locator(".zoom-content").click();
+  await page.keyboard.down("Control");
+  await page.keyboard.press("=");
+  await page.keyboard.up("Control");
+  await expect.poll(async () => {
+    const z = await panel(page).locator(".zoom-content").evaluate((el) => getComputedStyle(el).zoom);
+    return parseFloat(z);
+  }).toBeGreaterThan(1.0);
+  expect(await hiddenZoom.innerText()).toBe(start);
+});
+
+test("double-click on a PDF: glyph keeps word selection, empty page area zooms", async ({ page }) => {
+  await open(page, "report.pdf");
+  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  await expect(zoomBtn).toBeVisible();
+  const fitPercent = parseInt(await zoomBtn.innerText(), 10);
+  const pages = panel(page).locator(".pdf-pages");
+  await pages.hover();
+  await page.keyboard.down("Control");
+  await page.mouse.wheel(0, 120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeLessThan(fitPercent);
+  const reduced = parseInt(await zoomBtn.innerText(), 10);
+
+  // A double-click below the rendered lines hits the text layer, which covers the page, but no glyph.
+  const pdfPage = panel(page).locator(".pdf-pages-inner > div").first();
+  const box = await pdfPage.boundingBox();
+  if (!box) throw new Error("Could not measure the PDF page");
+  await pdfPage.click({ position: { x: box.width / 2, y: box.height - 12 }, clickCount: 2 });
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeGreaterThan(reduced);
+
+  const zoomed = parseInt(await zoomBtn.innerText(), 10);
+  await panel(page).locator(".textLayer span").first().dblclick();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).not.toBe("");
+  expect(parseInt(await zoomBtn.innerText(), 10)).toBe(zoomed);
+});
+
+test("two-finger pinch zooms PDF on mobile", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "CDP pinch requires Chromium");
+  await open(page, "report.pdf");
+  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  await expect(zoomBtn).toBeVisible();
+  const initPercent = parseInt(await zoomBtn.innerText(), 10);
+
+  const box = await panel(page).locator(".pdf-pages").boundingBox();
+  if (!box) throw new Error("Could not get bounding box of .pdf-pages");
+
+  const client = await page.context().newCDPSession(page);
+  await client.send("Input.synthesizePinchGesture", {
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+    scaleFactor: 2.0,
+    relativeSpeed: 800,
+    gestureSourceType: "touch",
+  });
+
+  await expect.poll(async () => parseInt(await zoomBtn.innerText(), 10)).toBeGreaterThan(initPercent);
+});
+
+
+test("with three tabs open, Open and + stay on screen", async ({ page }) => {
+  // A small phone: three tabs plus the two buttons no longer fit on one row.
+  await page.setViewportSize({ width: 360, height: 740 });
+  await open(page, "report.pdf", "charter.docx", "pixel.png");
+  await expect(page.locator(".tab")).toHaveCount(3);
+  // Only the tab list scrolls; + and Open sit outside it, so tabs cannot push them off.
+  await expect(page.locator(".tabstrip > .tab-new")).toHaveCount(1);
+  await expect(page.locator(".tabstrip > .top-open")).toHaveCount(1);
+  await expect(page.locator(".tabscroll .tab-new")).toHaveCount(0);
+  await expect(page.locator(".tabscroll .top-open")).toHaveCount(0);
+  const vw = page.viewportSize()!.width;
+  for (const sel of [".tab-new", ".top-open"]) {
+    const box = await page.locator(sel).boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(vw);
+    await expect(page.locator(sel)).toBeVisible();
+  }
+});
+
+test("a tap on a rail thumbnail still selects its slide", async ({ page, isMobile }) => {
+  test.skip(!isMobile, "needs a touch context");
+  // Wide enough for the rail, which is hidden on phone widths.
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await open(page, "hard.pptx");
+  await expect(panel(page).locator(".pptx-main [data-slide]")).toHaveCount(3);
+  const thumb = page.locator(".slide-rail .rail-item").nth(2);
+  const box = await thumb.boundingBox();
+  if (!box) throw new Error("no rail thumbnail");
+  await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(thumb).toHaveClass(/active/);
+});

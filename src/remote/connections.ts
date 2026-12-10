@@ -18,6 +18,7 @@ export async function connect(record: HostRecord, transport: RemoteTransport): P
 }
 
 export function disconnect(hostId: string): void {
+  live.get(hostId)?.close();
   live.delete(hostId);
 }
 

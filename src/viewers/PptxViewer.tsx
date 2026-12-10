@@ -5,6 +5,7 @@ import { readZipEntries } from "../core/zip";
 import { extOf } from "../core/detect";
 import { Loading, Spacer, Toolbar, readAllChecked, useReady, useViewerBack } from "./common";
 import { findPresenterEntrySlide, findNextSlide, findPrevSlide, findVisibleSlide } from "./pptx-navigation";
+import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
 const IMAGE_MIME: Record<string, string> = {
@@ -79,6 +80,10 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
   const [current, setCurrent] = useState(0);
   const [presenting, setPresenting] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const swipeStartX = useRef(0);
+  const swipeStartY = useRef(0);
+  const swiped = useRef(false);
   const urls = useImageUrls(pres);
   const main = useRef<HTMLDivElement>(null);
   // A rail click scrolls the deck; that scroll must not steal the selection it came from.
@@ -86,6 +91,15 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
   const settle = useRef(0);
   const unpin = useCallback(() => { pinned.current = -1; }, []);
   useReady(!!thumb || !!pres, onReady);
+
+  useZoomGestures(main, {
+    zoom,
+    setZoom,
+    min: 0.5,
+    max: 3,
+    fit: 1,
+    enabled: active && !presenting,
+  });
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -203,8 +217,43 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
       if (prev !== activeIndex) setCurrent(prev);
     };
 
+    const onPresenterTouchStart = (e: React.TouchEvent) => {
+      if (e.touches.length === 1) {
+        swipeStartX.current = e.touches[0]!.clientX;
+        swipeStartY.current = e.touches[0]!.clientY;
+        swiped.current = false;
+      }
+    };
+
+    const onPresenterTouchEnd = (e: React.TouchEvent) => {
+      if (e.changedTouches.length === 1) {
+        const touch = e.changedTouches[0]!;
+        const dx = touch.clientX - swipeStartX.current;
+        const dy = touch.clientY - swipeStartY.current;
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) {
+          swiped.current = true;
+          if (dx < 0) nextSlide();
+          else prevSlide();
+        }
+      }
+    };
+
+    const onPresenterClick = () => {
+      if (swiped.current) {
+        swiped.current = false;
+        return;
+      }
+      nextSlide();
+    };
+
     return (
-      <div className="presenter" onClick={nextSlide} onContextMenu={(e) => { e.preventDefault(); prevSlide(); }}>
+      <div
+        className="presenter"
+        onClick={onPresenterClick}
+        onTouchStart={onPresenterTouchStart}
+        onTouchEnd={onPresenterTouchEnd}
+        onContextMenu={(e) => { e.preventDefault(); prevSlide(); }}
+      >
         <FitSlide pres={pres} slide={s} urls={urls} />
         <div className="presenter-bar" onClick={(e) => e.stopPropagation()}>
           <button onClick={prevSlide} aria-label="Previous slide">‹</button>
@@ -221,6 +270,10 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
       <Toolbar>
         <button onClick={startPresenting} title="Present (F5)">▶ Present</button>
         <button onClick={() => setShowNotes((v) => !v)} className={showNotes ? "active" : ""}>Notes</button>
+        <span className="sep" />
+        <button onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} aria-label="Zoom out">−</button>
+        <button onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+        <button onClick={() => setZoom((z) => Math.min(3, z * 1.25))} aria-label="Zoom in">+</button>
         <Spacer />
         <span className="muted small" data-testid="slide-count">{slides.length} slides{pres.warnings.length ? ` · ${pres.warnings.length} skipped item(s)` : ""}</span>
       </Toolbar>
@@ -264,6 +317,7 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
         <div
           className="scroll pptx-main"
           ref={main}
+          style={{ touchAction: "pan-x pan-y" }}
           onWheel={unpin}
           onTouchStart={unpin}
           onScroll={(e) => {
@@ -279,12 +333,14 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
             if (i >= 0) setCurrent(i);
           }}
         >
-          {slides.map((s, i) => (
-            <section key={i} className="slide-frame" data-slide={i} aria-label={`Slide ${i + 1}`}>
-              <ResponsiveSlide pres={pres} slide={s} urls={urls} />
-              {showNotes && s.notes && <div className="slide-notes">{s.notes}</div>}
-            </section>
-          ))}
+          <div style={{ width: "100%", zoom }}>
+            {slides.map((s, i) => (
+              <section key={i} className="slide-frame" data-slide={i} aria-label={`Slide ${i + 1}`}>
+                <ResponsiveSlide pres={pres} slide={s} urls={urls} />
+                {showNotes && s.notes && <div className="slide-notes">{s.notes}</div>}
+              </section>
+            ))}
+          </div>
         </div>
       </div>
     </div>

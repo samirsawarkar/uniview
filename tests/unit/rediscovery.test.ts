@@ -169,4 +169,47 @@ describe("rediscovery", () => {
     await expect(remoteHost.info()).rejects.toThrow(/not reachable/);
     expect(onHostsChangedCalled).toBe(false);
   });
+
+  it("close() drops the session and stops rediscovery from saving the host again", async () => {
+    const offer1 = await host1.createOffer();
+    const offerText = offer1.text.replace(/h=[^&]+/, "h=192.168.1.40").replace(/p=\d+/, `p=${host1Port}`);
+    const device = await P.generateIdentity(false);
+
+    let pairingDone = false;
+    let reachable = "192.168.1.40";
+    let sessions = 0;
+    const transport: RemoteTransport = async (host, port, path, body, contentType) => {
+      if (path === "/v1/session") sessions++;
+      if (!pairingDone) {
+        if (host === "192.168.1.40") return nodeHttpPost("127.0.0.1", host1Port, path, body, contentType);
+        throw new Error(`unreachable: ${host}`);
+      }
+      if (host === reachable) return nodeHttpPost("127.0.0.1", host1Port, path, body, contentType);
+      throw new Error("connection error: host down");
+    };
+
+    let saves = 0;
+    const record: HostRecord = await pairWithOffer(offerText, { transport, device, deviceName: "Test Device" });
+    pairingDone = true;
+    const remoteHost = new RemoteHost(record, {
+      transport,
+      device,
+      onHostsChanged: () => {
+        saves++;
+      },
+    });
+
+    await remoteHost.info();
+    expect(saves).toBe(0);
+
+    // Forget: the session is gone, so the next call must open a fresh one by rediscovery.
+    remoteHost.close();
+    const before = sessions;
+    reachable = "192.168.1.35";
+    await remoteHost.info();
+    expect(sessions).toBeGreaterThan(before);
+    // Rediscovery moved the host to 192.168.1.35, but a forgotten host must not be saved again.
+    expect(remoteHost.record.preferred).toBe("192.168.1.35");
+    expect(saves).toBe(0);
+  });
 });

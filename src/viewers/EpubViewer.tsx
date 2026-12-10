@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { chapterHtml, parseEpub, type Book } from "../core/epub";
 import { extOf } from "../core/detect";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
+import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
 const MIME: Record<string, string> = {
@@ -9,21 +10,33 @@ const MIME: Record<string, string> = {
   css: "text/css", ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2", mp3: "audio/mpeg", mp4: "video/mp4",
 };
 
-export default function EpubViewer({ source, onReady }: ViewerProps) {
+export default function EpubViewer({ source, onReady, active = true }: ViewerProps) {
   const book = useLoad(async (signal) => parseEpub(await readAllChecked(source, signal)), [source]);
   if (!book) return <Loading label="Opening book…" />;
-  return <Reader book={book} onReady={onReady} />;
+  return <Reader book={book} onReady={onReady} active={active} />;
 }
 
-function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
+function Reader({ book, onReady, active }: { book: Book; onReady: () => void; active: boolean }) {
   const [index, setIndex] = useState(0);
   const [fontScale, setFontScale] = useState(1);
   const [tocOpen, setTocOpen] = useState(true);
   const [loaded, setLoaded] = useState(false);
+  const [docTarget, setDocTarget] = useState<Document | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const pendingFragment = useRef<string | undefined>(undefined);
   const urls = useRef(new Map<string, string>());
   useReady(loaded, onReady);
+
+  useZoomGestures(frame, {
+    zoom: fontScale,
+    setZoom: setFontScale,
+    min: 0.6,
+    max: 2.4,
+    fit: 1,
+    skipDoubleClick: true,
+    additionalTarget: docTarget,
+    enabled: active,
+  });
 
   useEffect(() => () => {
     for (const u of urls.current.values()) URL.revokeObjectURL(u);
@@ -55,6 +68,8 @@ function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
     setLoaded(true);
     const doc = frame.current?.contentDocument;
     if (!doc) return;
+    setDocTarget(doc);
+    doc.documentElement.style.touchAction = "pan-x pan-y";
     doc.documentElement.style.fontSize = `${18 * fontScale}px`;
     // In-book links were rewritten to #uniview-part:<path>#frag; route them to chapters.
     doc.addEventListener("click", (e) => {
@@ -96,6 +111,7 @@ function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
         <button onClick={() => setIndex((i) => Math.min(book.spine.length - 1, i + 1))} disabled={index === book.spine.length - 1} aria-label="Next chapter">›</button>
         <span className="sep" />
         <button onClick={() => setFontScale((s) => Math.max(0.6, s - 0.1))} aria-label="Smaller text">A−</button>
+        <button onClick={() => setFontScale(1)} title="Reset text size">{Math.round(fontScale * 100)}%</button>
         <button onClick={() => setFontScale((s) => Math.min(2.4, s + 0.1))} aria-label="Larger text">A+</button>
         <Spacer />
         <span className="muted small ellipsis">{book.title}{book.author ? ` · ${book.author}` : ""}</span>
@@ -111,7 +127,7 @@ function Reader({ book, onReady }: { book: Book; onReady: () => void }) {
           </nav>
         )}
         {/* allow-same-origin without allow-scripts: chapter scripts never run, but UniView can route link clicks. */}
-        <iframe ref={frame} className="epub-frame" title="Chapter" sandbox="allow-same-origin" srcDoc={html} onLoad={onLoad} data-testid="epub-frame" />
+        <iframe ref={frame} className="epub-frame" title="Chapter" sandbox="allow-same-origin" srcDoc={html} onLoad={onLoad} data-testid="epub-frame" style={{ touchAction: "pan-x pan-y" }} />
       </div>
     </div>
   );

@@ -5,6 +5,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
 import { CorruptFileError, ViewerError } from "../core/errors";
 import { loadPdf } from "./loaders";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
+import { useZoomGestures, type ZoomPreview } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -13,7 +14,7 @@ const asset = (p: string) => new URL(`pdfjs/${p}`, document.baseURI).href;
 
 type Zoom = "fit" | number;
 
-export default function PdfViewer({ source, onReady }: ViewerProps) {
+export default function PdfViewer({ source, onReady, active = true }: ViewerProps) {
   const doc = useLoad(async (signal) => {
     try {
       return await loadPdf(
@@ -42,16 +43,17 @@ export default function PdfViewer({ source, onReady }: ViewerProps) {
   useEffect(() => () => void doc?.task.destroy(), [doc]);
 
   if (!doc) return <Loading />;
-  return <PdfDocument doc={doc.doc} onReady={onReady} />;
+  return <PdfDocument doc={doc.doc} onReady={onReady} active={active} />;
 }
 
-function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => void }) {
+function PdfDocument({ doc, onReady, active }: { doc: PDFDocumentProxy; onReady: () => void; active: boolean }) {
   const [zoom, setZoom] = useState<Zoom>("fit");
   const [page, setPage] = useState(1);
   const [width, setWidth] = useState(0);
   const [baseSize, setBaseSize] = useState<{ w: number; h: number } | null>(null);
   const [query, setQuery] = useState("");
   const [findMsg, setFindMsg] = useState("");
+  const [preview, setPreview] = useState<ZoomPreview | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const textCache = useRef(new Map<number, string>());
 
@@ -75,7 +77,20 @@ function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => v
     return () => ro.disconnect();
   }, []);
 
-  const scale = !baseSize || !width ? 1 : zoom === "fit" ? Math.max(0.25, Math.min(4, (width - 32) / baseSize.w)) : zoom;
+  const fitScale = !baseSize || !width ? 1 : Math.max(0.25, Math.min(4, (width - 32) / baseSize.w));
+  const scale = zoom === "fit" ? fitScale : zoom;
+  const displayScale = preview ? preview.zoom : scale;
+
+  useZoomGestures(scroller, {
+    zoom: scale,
+    setZoom: (z) => setZoom(typeof z === "function" ? z(scale) : z),
+    min: 0.25,
+    max: 4,
+    fit: fitScale,
+    onResetToFit: () => setZoom("fit"),
+    onPreview: setPreview,
+    enabled: active,
+  });
 
   const onScroll = useCallback(() => {
     const el = scroller.current;
@@ -120,7 +135,7 @@ function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => v
     <div className="viewer pdf-viewer">
       <Toolbar>
         <button onClick={() => setZoom(Math.max(0.25, scale / 1.25))} aria-label="Zoom out" title="Zoom out (Ctrl -)">−</button>
-        <button onClick={() => setZoom("fit")} className={zoom === "fit" ? "active" : ""} title="Fit width">{Math.round(scale * 100)}%</button>
+        <button onClick={() => setZoom("fit")} className={zoom === "fit" && !preview ? "active" : ""} title="Fit width">{Math.round(displayScale * 100)}%</button>
         <button onClick={() => setZoom(Math.min(4, scale * 1.25))} aria-label="Zoom in" title="Zoom in (Ctrl +)">+</button>
         <span className="sep" />
         <span className="muted" data-testid="pdf-page">Page {page} of {doc.numPages}</span>
@@ -137,10 +152,12 @@ function PdfDocument({ doc, onReady }: { doc: PDFDocumentProxy; onReady: () => v
         </form>
       </Toolbar>
       <div className="scroll pdf-pages" ref={scroller} onScroll={onScroll}>
-        {baseSize &&
-          Array.from({ length: doc.numPages }, (_, i) => (
-            <PdfPage key={i} doc={doc} n={i + 1} scale={scale} estimate={baseSize} root={scroller} onFirstPaint={i === 0 ? onReady : undefined} />
-          ))}
+        <div className="pdf-pages-inner" style={preview?.style}>
+          {baseSize &&
+            Array.from({ length: doc.numPages }, (_, i) => (
+              <PdfPage key={i} doc={doc} n={i + 1} scale={scale} estimate={baseSize} root={scroller} onFirstPaint={i === 0 ? onReady : undefined} />
+            ))}
+        </div>
       </div>
     </div>
   );

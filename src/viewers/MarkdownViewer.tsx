@@ -4,9 +4,10 @@ import DOMPurify from "dompurify";
 import { decodeText } from "../core/zip";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
 import { CodeBlock } from "./TextViewer";
+import { ZoomWrapper } from "./ZoomWrapper";
 import type { ViewerProps } from "./types";
 
-export default function MarkdownViewer({ source, onReady }: ViewerProps) {
+export default function MarkdownViewer({ source, onReady, active = true }: ViewerProps) {
   const text = useLoad(async (signal) => decodeText(new Uint8Array(await readAllChecked(source, signal, 32 * 1024 * 1024))), [source]);
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const html = useMemo(() => {
@@ -27,7 +28,7 @@ export default function MarkdownViewer({ source, onReady }: ViewerProps) {
         <button className={mode === "source" ? "active" : ""} onClick={() => setMode("source")}>Source</button>
         <Spacer />
       </Toolbar>
-      <div className="scroll">
+      <ZoomWrapper active={active}>
         {mode === "preview" ? (
           <article
             className="prose"
@@ -41,7 +42,7 @@ export default function MarkdownViewer({ source, onReady }: ViewerProps) {
         ) : (
           <CodeBlock text={text} language="markdown" wrap />
         )}
-      </div>
+      </ZoomWrapper>
     </div>
   );
 }

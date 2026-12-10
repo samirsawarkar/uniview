@@ -3,9 +3,10 @@ import { renderAsync } from "docx-preview";
 import { CorruptFileError } from "../core/errors";
 import { assertZipWithinBudget } from "../core/zip";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
+import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
 
-export default function DocxViewer({ source, onReady }: ViewerProps) {
+export default function DocxViewer({ source, onReady, active = true }: ViewerProps) {
   const data = useLoad(async (signal) => {
     const buf = await readAllChecked(source, signal);
     // docx-preview inflates the archive itself without limits; prove it is not a bomb first.
@@ -14,10 +15,21 @@ export default function DocxViewer({ source, onReady }: ViewerProps) {
   }, [source]);
   const body = useRef<HTMLDivElement>(null);
   const styles = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const [rendered, setRendered] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [zoom, setZoom] = useState(1);
   useReady(rendered, onReady);
+
+  useZoomGestures(scroller, {
+    zoom,
+    setZoom,
+    min: 0.3,
+    max: 3,
+    fit: 1,
+    skipDoubleClick: true,
+    enabled: active,
+  });
 
   useEffect(() => {
     if (!data || !body.current || !styles.current) return;
@@ -61,7 +73,9 @@ export default function DocxViewer({ source, onReady }: ViewerProps) {
       </Toolbar>
       {!rendered && <Loading label="Laying out pages…" />}
       <div
+        ref={scroller}
         className="scroll docx-scroll"
+        style={{ touchAction: "pan-x pan-y" }}
         onClick={(e) => {
           const a = (e.target as HTMLElement).closest("a");
           if (a && !a.getAttribute("href")?.startsWith("#")) e.preventDefault();

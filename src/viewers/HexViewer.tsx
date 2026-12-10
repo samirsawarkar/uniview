@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import { formatBytes } from "../core/errors";
 import { hexRows } from "../core/hex";
 import { Spacer, Toolbar, useLoad, useReady } from "./common";
+import { ZoomWrapper } from "./ZoomWrapper";
 import type { ViewerProps } from "./types";
 
 const PAGE = 64 * 1024;
 
-export default function HexViewer({ source, detection, onReady }: ViewerProps & { note?: string }) {
+export default function HexViewer({ source, detection, onReady, active = true }: ViewerProps & { note?: string }) {
   const [page, setPage] = useState(0);
   const pages = source.size > 0 ? Math.ceil(source.size / PAGE) : 1;
   const rows = useLoad(async (signal) => hexRows(new Uint8Array(await source.readRange(page * PAGE, page * PAGE + PAGE, signal)), page * PAGE), [source, page]);
@@ -25,9 +26,9 @@ export default function HexViewer({ source, detection, onReady }: ViewerProps & 
           </>
         )}
       </Toolbar>
-      <div className="scroll">
+      <ZoomWrapper active={active}>
         <pre className="hex" data-testid="hex">{rows ? rows.join("\n") : "Reading…"}</pre>
-      </div>
+      </ZoomWrapper>
     </div>
   );
 }
