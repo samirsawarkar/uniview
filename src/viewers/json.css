@@ -1,0 +1,184 @@
+/* JSON viewer. New rules only: overrides the shared .json-tree tokens from app.css at equal-plus specificity. */
+
+.json-viewer .toolbar input[type="search"] {
+  min-width: 12rem;
+  flex: 0 1 18rem;
+}
+
+.json-level select {
+  margin-left: 0.25rem;
+  padding: 0 0.25rem;
+  background: var(--bg-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+}
+
+.json-viewer .json-tree {
+  min-height: 100%;
+  padding: 4px 0 12px;
+  outline: none;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 22px;
+  background: var(--bg);
+}
+
+.json-viewer .json-tree:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.json-viewer .json-row {
+  display: flex;
+  align-items: baseline;
+  height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  border-radius: 3px;
+  cursor: default;
+}
+
+.json-viewer .json-row:hover {
+  background: var(--bg-2);
+}
+
+.json-viewer .json-row.focused {
+  background: var(--bg-3);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.json-caret {
+  flex: 0 0 1.1em;
+  width: 1.1em;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-2);
+  font: inherit;
+  line-height: 20px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.json-caret:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.json-caret:not(:disabled):hover {
+  color: var(--fg);
+}
+
+.json-viewer .json-key {
+  font-weight: 600;
+}
+
+.json-colon {
+  color: var(--fg-2);
+  margin-right: 0.35em;
+}
+
+.json-index {
+  display: inline-block;
+  min-width: 1.6em;
+  margin-right: 0.35em;
+  padding: 0 0.3em;
+  border-radius: 3px;
+  background: var(--bg-3);
+  color: var(--fg-2);
+  font-size: 0.85em;
+  text-align: center;
+}
+
+.json-brace,
+.json-summary {
+  color: var(--fg-2);
+}
+
+.json-summary {
+  font-style: italic;
+}
+
+.json-viewer .json-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.json-empty {
+  padding: 12px 10px;
+}
+
+.json-footer {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 0 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+
+.json-footer-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 45%;
+  color: var(--fg);
+}
+
+.json-error {
+  margin: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+.json-error-line {
+  margin: 8px 0 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+  color: var(--fg);
+}
+
+.json-note {
+  white-space: nowrap;
+}
+
+.json-menu {
+  position: fixed;
+  z-index: 40;
+  min-width: 10rem;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
+}
+
+.json-menu button {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.json-menu button:hover {
+  background: var(--bg-3);
+}
