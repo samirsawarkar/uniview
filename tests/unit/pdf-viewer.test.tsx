@@ -187,6 +187,7 @@ describe("PdfViewer", () => {
 
   it("renders outline sidebar and jumps on click", async () => {
     const doc = makeMockDoc();
+    doc.getDestination.mockResolvedValue([{ num: 2, gen: 0 }]);
     mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
 
     const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
@@ -207,6 +208,7 @@ describe("PdfViewer", () => {
 
   it("searches across pages with FindBar and highlights hits", async () => {
     const doc = makeMockDoc();
+    doc.getDestination.mockResolvedValue([{ num: 2, gen: 0 }]);
     mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
 
     const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
@@ -233,6 +235,7 @@ describe("PdfViewer", () => {
 
   it("renders clickable links (with confirm for external) and read-only form fields", async () => {
     const doc = makeMockDoc();
+    doc.getDestination.mockResolvedValue([{ num: 2, gen: 0 }]);
     mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -251,9 +254,17 @@ describe("PdfViewer", () => {
       const extLink = container.querySelector('a[aria-label="External link: https://example.com"]') as HTMLAnchorElement;
       expect(extLink).not.toBeNull();
       act(() => extLink.click());
+      await flush(20);
       expect(confirmSpy).toHaveBeenCalled();
       expect(openSpy).not.toHaveBeenCalled();
       expect(writeText).toHaveBeenCalledWith("https://example.com");
+      expect(container.textContent).toContain("Link copied");
+
+      const intLink = container.querySelector('a[aria-label="Internal link"]') as HTMLAnchorElement;
+      expect(intLink).not.toBeNull();
+      act(() => intLink.click());
+      await flush(30);
+      expect((container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("2");
 
       const field = container.querySelector('[aria-label="Form field: email (read-only)"]');
       expect(field).not.toBeNull();
@@ -269,6 +280,7 @@ describe("PdfViewer", () => {
     const err = new Error("No password given");
     err.name = "PasswordException";
     const doc = makeMockDoc();
+    doc.getDestination.mockResolvedValue([{ num: 2, gen: 0 }]);
     mockGetDocument
       .mockReturnValueOnce({ promise: Promise.reject(err), destroy: vi.fn() })
       .mockReturnValueOnce({ promise: Promise.resolve(doc), destroy: vi.fn() });
@@ -388,6 +400,7 @@ describe("PdfViewer", () => {
 
   it("ignores Ctrl+1/Ctrl+2, sets 100% actual size to 96/72, and ignores shortcuts when inactive", async () => {
     const doc = makeMockDoc();
+    doc.getDestination.mockResolvedValue([{ num: 2, gen: 0 }]);
     mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
 
     const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
@@ -659,29 +672,59 @@ describe("PdfViewer", () => {
   });
 
   it("navigates on thumbnail click and lazy-loads thumbnails", async () => {
-    const doc = makeMockDoc({ numPages: 6 });
-    mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
+    const observers: Array<{ cb: IntersectionObserverCallback; observed: Element[] }> = [];
+    const OrigIO = globalThis.IntersectionObserver;
+    class MockIO {
+      cb: IntersectionObserverCallback;
+      observed: Element[] = [];
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+        observers.push(this);
+      }
+      observe(el: Element) { this.observed.push(el); }
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.IntersectionObserver = MockIO as unknown as typeof IntersectionObserver;
 
-    const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
-    await flush(50);
+    try {
+      const doc = makeMockDoc({ numPages: 50 });
+      mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
 
-    const toggleBtn = container.querySelector('button[aria-label="Toggle sidebar"]') as HTMLButtonElement;
-    act(() => toggleBtn.click());
-    await flush(30);
-    const thumbsTab = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Thumbnails");
-    if (thumbsTab) act(() => thumbsTab.click());
-    await flush(50);
+      const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
+      await flush(50);
 
-    const thumbs = Array.from(container.querySelectorAll(".pdf-thumb")) as HTMLButtonElement[];
-    expect(thumbs.length).toBe(6);
-    // Lazy loading: placeholders exist before IntersectionObserver triggers all of them
-    const renderedImgs = container.querySelectorAll(".pdf-thumb img");
-    expect(renderedImgs.length).toBeLessThanOrEqual(6);
+      const toggleBtn = container.querySelector('button[aria-label="Toggle sidebar"]') as HTMLButtonElement;
+      act(() => toggleBtn.click());
+      await flush(30);
+      const thumbsTab = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "Thumbnails");
+      if (thumbsTab) act(() => thumbsTab.click());
+      await flush(50);
 
-    act(() => thumbs[2]!.click());
-    await flush(30);
-    expect((container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("3");
-    unmount();
+      const thumbs = Array.from(container.querySelectorAll(".pdf-thumb")) as HTMLButtonElement[];
+      expect(thumbs.length).toBe(50);
+      // Before IntersectionObserver reports entries, only the initial visible/current thumbnail(s) render
+      const initialImgs = container.querySelectorAll(".pdf-thumb img").length;
+      expect(initialImgs).toBeLessThan(10);
+
+      const io = observers[observers.length - 1]!;
+      act(() => {
+        io.cb(
+          thumbs.slice(5, 10).map((target) => ({ isIntersecting: true, target }) as unknown as IntersectionObserverEntry),
+          io as unknown as IntersectionObserver,
+        );
+      });
+      await flush(50);
+      const afterImgs = container.querySelectorAll(".pdf-thumb img").length;
+      expect(afterImgs).toBeGreaterThan(initialImgs);
+
+      act(() => thumbs[2]!.click());
+      await flush(30);
+      expect((container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("3");
+      unmount();
+    } finally {
+      globalThis.IntersectionObserver = OrigIO;
+    }
   });
 
   it("shows wrong-password error message and succeeds on retry", async () => {
@@ -698,7 +741,8 @@ describe("PdfViewer", () => {
 
     const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
     const submitPw = (pw: string) => {
-      const pwInput = container.querySelector('input[placeholder="Enter PDF password"]') as HTMLInputElement;
+      const pwInput = container.querySelector('input[aria-label="Password"]') as HTMLInputElement;
+      expect(pwInput).not.toBeNull();
       act(() => {
         nativeSetter.call(pwInput, pw);
         pwInput.dispatchEvent(new Event("input", { bubbles: true }));
@@ -708,6 +752,10 @@ describe("PdfViewer", () => {
 
     submitPw("bad");
     await flush(50);
+    const pwInputAfterErr = container.querySelector('input[aria-label="Password"]') as HTMLInputElement;
+    const errId = pwInputAfterErr.getAttribute("aria-describedby");
+    expect(errId).toBeTruthy();
+    expect(container.querySelector(`#${errId}`)?.textContent).toContain("Incorrect");
     const errEl = container.querySelector(".pdf-password-error");
     expect(errEl?.textContent?.trim().length).toBeGreaterThan(0);
 
@@ -756,7 +804,10 @@ describe("PdfViewer", () => {
     await flush(50);
 
     const fitPageBtn = first.container.querySelector('button[aria-label="Fit page"]') as HTMLButtonElement;
-    if (fitPageBtn) act(() => fitPageBtn.click());
+    expect(fitPageBtn).not.toBeNull();
+    act(() => fitPageBtn.click());
+    await flush(30);
+    expect(first.container.querySelector(".pdf-zoom-select, select")?.textContent || (first.container.querySelector('button[aria-label="Fit page"]')?.getAttribute("aria-pressed"))).toBeTruthy();
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
     });
@@ -767,6 +818,64 @@ describe("PdfViewer", () => {
     const second = mount(<PdfViewer source={src} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
     await flush(50);
     expect((second.container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("2");
+    expect(second.container.querySelector('button[aria-label="Fit page"]')?.getAttribute("aria-pressed")).toBe("true");
     second.unmount();
+  });
+
+  it("yields between 256 KB windows on a 2 MB single page and honours abort mid-page", async () => {
+    const { searchPdfDocument } = await import("../../src/viewers/pdf/pdf-helpers");
+    const chunk = "a".repeat(1024);
+    const items = Array.from({ length: 2048 }, (_, i) => ({
+      str: i === 1500 ? "needle" : chunk,
+      transform: [1, 0, 0, 1, 0, i],
+      width: 100,
+      height: 12,
+      hasEOL: true,
+    }));
+    const doc = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getTextContent: vi.fn().mockResolvedValue({ items }),
+      }),
+    } as unknown as import("pdfjs-dist").PDFDocumentProxy;
+
+    let yields = 0;
+    const origSetTimeout = globalThis.setTimeout;
+    const stSpy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      if (ms === 0) yields++;
+      return origSetTimeout(fn, ms, ...args);
+    }) as typeof setTimeout);
+
+    try {
+      const res = await searchPdfDocument(doc, "needle", { caseSensitive: false, wholeWord: false }, new Map());
+      expect(res.hits.length).toBe(1);
+      expect(yields).toBeGreaterThan(1);
+
+      const ac = new AbortController();
+      let abortYields = 0;
+      stSpy.mockImplementation(((fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        if (ms === 0) {
+          abortYields++;
+          if (abortYields === 2) ac.abort();
+        }
+        return origSetTimeout(fn, ms, ...args);
+      }) as typeof setTimeout);
+
+      const abortedRes = await searchPdfDocument(doc, "needle", { caseSensitive: false, wholeWord: false }, new Map(), ac.signal);
+      expect(abortedRes.hits.length).toBe(0);
+    } finally {
+      stSpy.mockRestore();
+    }
+  });
+
+  it("keys saved state separately for same-name same-size different files", async () => {
+    const { getPdfStorageKey, savePdfState, loadPdfState } = await import("../../src/viewers/pdf/pdf-helpers");
+    const k1 = getPdfStorageKey({ name: "doc.pdf", size: 1024, lastModified: 1, bytes: new Uint8Array([1, 2, 3, 4]) });
+    const k2 = getPdfStorageKey({ name: "doc.pdf", size: 1024, lastModified: 1, bytes: new Uint8Array([9, 8, 7, 6]) });
+    expect(k1).not.toBe(k2);
+    savePdfState(k1, { page: 3, zoom: "fit-page" });
+    savePdfState(k2, { page: 7, zoom: "actual" });
+    expect(loadPdfState(k1)?.page).toBe(3);
+    expect(loadPdfState(k2)?.page).toBe(7);
   });
 });

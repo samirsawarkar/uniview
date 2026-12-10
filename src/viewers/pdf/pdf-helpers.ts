@@ -25,8 +25,27 @@ export interface PdfSavedState {
 
 const STORAGE_PREFIX = "uniview:pdf:";
 
-export function getPdfStorageKey(name: string, size: number): string {
-  return `${STORAGE_PREFIX}${name}|${size}`;
+function fnv1a64k(bytes?: Uint8Array): number {
+  let hash = 0x811c9dc5;
+  if (!bytes) return hash;
+  const len = Math.min(bytes.length, 65536);
+  for (let i = 0; i < len; i++) {
+    hash ^= bytes[i]!;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function getPdfStorageKey(source: {
+  path?: string;
+  name: string;
+  size: number;
+  lastModified?: number;
+  bytes?: Uint8Array;
+}): string {
+  if (source.path) return `${STORAGE_PREFIX}path:${source.path}`;
+  const hash = fnv1a64k(source.bytes);
+  return `${STORAGE_PREFIX}${source.name}|${source.size}|${source.lastModified ?? 0}|${hash.toString(36)}`;
 }
 
 export function loadPdfState(key: string): PdfSavedState | null {
@@ -215,15 +234,17 @@ export async function searchPdfDocument(
       const page = await doc.getPage(n);
       if (signal?.aborted) break;
       const content = await page.getTextContent();
-      items = content.items
-        .filter((it): it is typeof it & { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean } => "str" in it)
-        .map((it) => ({
+      items = [];
+      for (const it of content.items) {
+        if (!("str" in it)) continue;
+        items.push({
           str: it.str,
           transform: it.transform,
           width: it.width || 0,
           height: it.height || Math.hypot(it.transform[2], it.transform[3]) || 12,
           hasEOL: Boolean(it.hasEOL),
-        }));
+        });
+      }
       cacheSet(cache, n, items);
     }
     totalItems += items.length;
@@ -231,57 +252,66 @@ export async function searchPdfDocument(
     const built = await buildPageSearchTextAsync(items, signal);
     if (!built) break;
     const { fullText, bounds } = built;
-    const matches = findAll(fullText, q, opts);
 
-    // Linear merge of sorted matches against sorted item bounds; emit one hit per match.
+    // Incremental windowed matching (~256 KB) with overlap to catch seam hits, yielding between windows.
+    const WINDOW_SIZE = 256 * 1024;
+    const overlap = Math.max(0, q.length - 1);
+    const step = Math.max(1, WINDOW_SIZE - overlap);
     let itemIdx = 0;
-    for (const m of matches) {
-      if (hits.length >= MAX_SEARCH_HITS) {
-        capped = true;
-        break;
-      }
-      while (itemIdx < bounds.length && bounds[itemIdx]!.end <= m.start) {
-        itemIdx++;
-      }
-      let scan = itemIdx;
-      let minLeft = Infinity;
-      let minTop = Infinity;
-      let maxRight = -Infinity;
-      let maxHeight = 0;
-      let matchedAny = false;
+    let lastMatchEnd = -1;
 
-      while (scan < bounds.length && bounds[scan]!.start < m.end) {
-        const b = bounds[scan]!;
-        const { item } = b;
-        const itemLen = Math.max(1, item.str.length);
-        const charStart = Math.max(0, m.start - b.start);
-        const charEnd = Math.min(itemLen, m.end - b.start);
-        const fracStart = charStart / itemLen;
-        const fracWidth = (charEnd - charStart) / itemLen;
-        const left = (item.transform[4] ?? 0) + item.width * fracStart;
-        const right = left + Math.max(4, item.width * fracWidth);
-        const top = item.transform[5] ?? 0;
-        minLeft = Math.min(minLeft, left);
-        minTop = Math.min(minTop, top);
-        maxRight = Math.max(maxRight, right);
-        maxHeight = Math.max(maxHeight, item.height || 12);
-        matchedAny = true;
-        scan++;
-      }
+    for (let offset = 0; offset < fullText.length; offset += step) {
+      if (signal?.aborted) break;
+      const winEnd = Math.min(fullText.length, offset + WINDOW_SIZE);
+      const winMatches = findAll(fullText.slice(offset, winEnd), q, opts);
 
-      if (matchedAny) {
-        hits.push({
-          page: n,
-          left: minLeft,
-          top: minTop,
-          width: Math.max(4, maxRight - minLeft),
-          height: maxHeight || 12,
-        });
+      for (const wm of winMatches) {
+        const mStart = offset + wm.start;
+        const mEnd = offset + wm.end;
+        if (mStart < lastMatchEnd) continue;
+        lastMatchEnd = mEnd;
         if (hits.length >= MAX_SEARCH_HITS) {
           capped = true;
           break;
         }
+        while (itemIdx < bounds.length && bounds[itemIdx]!.end <= mStart) {
+          itemIdx++;
+        }
+        let scan = itemIdx;
+        let minLeft = Infinity;
+        let minTop = Infinity;
+        let maxRight = -Infinity;
+        let maxHeight = 0;
+        let matchedAny = false;
+
+        while (scan < bounds.length && bounds[scan]!.start < mEnd) {
+          const b = bounds[scan]!;
+          const { item } = b;
+          const itemLen = Math.max(1, item.str.length);
+          const charStart = Math.max(0, mStart - b.start);
+          const charEnd = Math.min(itemLen, mEnd - b.start);
+          const fracStart = charStart / itemLen;
+          const fracWidth = (charEnd - charStart) / itemLen;
+          const left = (item.transform[4] ?? 0) + item.width * fracStart;
+          const right = left + Math.max(4, item.width * fracWidth);
+          const top = item.transform[5] ?? 0;
+          minLeft = Math.min(minLeft, left);
+          minTop = Math.min(minTop, top);
+          maxRight = Math.max(maxRight, right);
+          maxHeight = Math.max(maxHeight, item.height || 12);
+          matchedAny = true;
+          scan++;
+        }
+        if (matchedAny) {
+          hits.push({ page: n, left: minLeft, top: minTop, width: maxRight - minLeft, height: maxHeight });
+          if (hits.length >= MAX_SEARCH_HITS) {
+            capped = true;
+            break;
+          }
+        }
       }
+      if (winEnd >= fullText.length || capped) break;
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
 
     onProgress?.(n, doc.numPages);

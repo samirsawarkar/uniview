@@ -77,7 +77,7 @@ export default function PdfViewer({ source, onReady, active = true }: ViewerProp
           <div className="pdf-password-card">
             <h3>Password-protected PDF</h3>
             <p>Enter the password to open {source.name}.</p>
-            {passwordError && <div className="pdf-password-error">{passwordError}</div>}
+            {passwordError && <div id="pdf-password-error" className="pdf-password-error">{passwordError}</div>}
             <form
               className="pdf-password-form"
               onSubmit={(e) => {
@@ -87,6 +87,8 @@ export default function PdfViewer({ source, onReady, active = true }: ViewerProp
             >
               <input
                 type="password"
+                aria-label="Password"
+                aria-describedby={passwordError ? "pdf-password-error" : undefined}
                 placeholder="Enter PDF password"
                 value={pwInput}
                 onChange={(e) => setPwInput(e.target.value)}
@@ -101,7 +103,7 @@ export default function PdfViewer({ source, onReady, active = true }: ViewerProp
   }
 
   if (!doc) return <Loading />;
-  return <PdfDocument doc={doc.doc} storageKey={getPdfStorageKey(source.name, source.size)} onReady={onReady} active={active} />;
+  return <PdfDocument doc={doc.doc} storageKey={getPdfStorageKey(source)} onReady={onReady} active={active} />;
 }
 
 function PdfDocument({
@@ -131,6 +133,12 @@ function PdfDocument({
   const [findOpen, setFindOpen] = useState(false);
   const [hits, setHits] = useState<PdfSearchHit[]>([]);
   const [hitIndex, setHitIndex] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2000);
+    return () => clearTimeout(t);
+  }, [toast]);
   const [searching, setSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<{ done: number; total: number } | null>(null);
   const [searchCapped, setSearchCapped] = useState(false);
@@ -387,7 +395,7 @@ function PdfDocument({
         <span className="muted" data-testid="pdf-zoom-label">{Math.round(displayScale * 100)}%</span>
         <button onClick={() => setZoom(Math.min(4, scale * 1.25))} aria-label="Zoom in" title="Zoom in (Ctrl +)">+</button>
         <button onClick={() => setZoom("fit-width")} className={zoom === "fit-width" && !preview ? "active" : ""} title="Fit width (Ctrl+0)">Fit width</button>
-        <button onClick={() => setZoom("fit-page")} className={zoom === "fit-page" && !preview ? "active" : ""} title="Fit page">Fit page</button>
+        <button onClick={() => setZoom("fit-page")} className={zoom === "fit-page" && !preview ? "active" : ""} aria-label="Fit page" aria-pressed={zoom === "fit-page"} title="Fit page">Fit page</button>
         <button onClick={() => setZoom("actual")} className={zoom === "actual" && !preview ? "active" : ""} title="Actual size">100%</button>
         <button onClick={() => setRotation((r) => (r + 90) % 360)} title="Rotate 90° clockwise" aria-label="Rotate 90° clockwise">↻</button>
         <span className="sep" />
@@ -487,10 +495,12 @@ function PdfDocument({
                   root={scroller}
                   hits={hitsByPage.get(i + 1)}
                   onGoTo={goTo}
+                  onLinkCopied={() => setToast("Link copied")}
                   onFirstPaint={i === 0 ? onReady : undefined}
                 />
               ))}
           </div>
+          {toast && <div className="pdf-toast" role="status">{toast}</div>}
         </div>
       </div>
       {printCanvases.length > 0 && (
@@ -599,6 +609,7 @@ function PdfPage({
   root,
   hits,
   onGoTo,
+  onLinkCopied,
   onFirstPaint,
 }: {
   doc: PDFDocumentProxy;
@@ -610,6 +621,7 @@ function PdfPage({
   root: React.RefObject<HTMLDivElement | null>;
   hits?: { hit: PdfSearchHit; isCurrent: boolean }[];
   onGoTo: (page: number) => void;
+  onLinkCopied?: () => void;
   onFirstPaint?: () => void;
 }) {
   const holder = useRef<HTMLDivElement>(null);
@@ -755,7 +767,7 @@ function PdfPage({
                     const safe = safePptxLink(a.url);
                     if (!safe) return;
                     if (window.confirm(`Copy external link URL to clipboard?\n${safe}`)) {
-                      void navigator.clipboard?.writeText(safe).catch(() => {});
+                      void navigator.clipboard?.writeText(safe).then(() => onLinkCopied?.()).catch(() => {});
                     }
                   } else if (a.dest) {
                     void resolveDestinationPage(doc, a.dest).then((p) => p && onGoTo(p));
