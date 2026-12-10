@@ -1,0 +1,175 @@
+// Generates build/installer.nsh. Every registered extension gets its own ProgID and keeps the
+// icon and type name of the app that owned the format before UniView; the fallback is a
+// per-family icon under resources\filetypes (see scripts/gen-filetype-icons.mjs).
+//
+//   node scripts/gen-installer-nsh.mjs [outPath]
+
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const ROOT = resolve(dirname(__filename), "..");
+const DEFAULT_OUT = join(ROOT, "build", "installer.nsh");
+
+// ext: file extension without the dot. family: fallback icon in build/filetypes. typeName: only
+// used when no previous handler supplies one.
+export const FILE_TYPES = [
+  { ext: "pdf", family: "pdf", typeName: "PDF document" },
+  { ext: "docx", family: "word", typeName: "Microsoft Word document" },
+  { ext: "docm", family: "word", typeName: "Microsoft Word macro-enabled document" },
+  { ext: "dotx", family: "word", typeName: "Microsoft Word template" },
+  { ext: "xlsx", family: "sheet", typeName: "Microsoft Excel worksheet" },
+  { ext: "xlsm", family: "sheet", typeName: "Microsoft Excel macro-enabled worksheet" },
+  { ext: "xlsb", family: "sheet", typeName: "Microsoft Excel binary worksheet" },
+  { ext: "xls", family: "sheet", typeName: "Microsoft Excel 97-2003 worksheet" },
+  { ext: "ods", family: "sheet", typeName: "OpenDocument spreadsheet" },
+  { ext: "csv", family: "sheet", typeName: "CSV file" },
+  { ext: "tsv", family: "sheet", typeName: "TSV file" },
+  { ext: "pptx", family: "slides", typeName: "Microsoft PowerPoint presentation" },
+  { ext: "pptm", family: "slides", typeName: "Microsoft PowerPoint macro-enabled presentation" },
+  { ext: "ppsx", family: "slides", typeName: "Microsoft PowerPoint slide show" },
+  { ext: "potx", family: "slides", typeName: "Microsoft PowerPoint template" },
+  { ext: "epub", family: "ebook", typeName: "EPUB book" },
+  { ext: "md", family: "markdown", typeName: "Markdown document" },
+  { ext: "markdown", family: "markdown", typeName: "Markdown document" },
+  { ext: "png", family: "image", typeName: "PNG image" },
+  { ext: "jpg", family: "image", typeName: "JPEG image" },
+  { ext: "jpeg", family: "image", typeName: "JPEG image" },
+  { ext: "gif", family: "image", typeName: "GIF image" },
+  { ext: "webp", family: "image", typeName: "WebP image" },
+  { ext: "bmp", family: "image", typeName: "Bitmap image" },
+  { ext: "svg", family: "image", typeName: "SVG image" },
+  { ext: "tif", family: "image", typeName: "TIFF image" },
+  { ext: "tiff", family: "image", typeName: "TIFF image" },
+  { ext: "avif", family: "image", typeName: "AVIF image" },
+  { ext: "ico", family: "image", typeName: "Icon" },
+  { ext: "mp4", family: "video", typeName: "MP4 video" },
+  { ext: "m4v", family: "video", typeName: "M4V video" },
+  { ext: "mov", family: "video", typeName: "QuickTime video" },
+  { ext: "webm", family: "video", typeName: "WebM video" },
+  { ext: "mkv", family: "video", typeName: "Matroska video" },
+  { ext: "ogv", family: "video", typeName: "Ogg video" },
+  { ext: "mp3", family: "audio", typeName: "MP3 audio" },
+  { ext: "m4a", family: "audio", typeName: "M4A audio" },
+  { ext: "aac", family: "audio", typeName: "AAC audio" },
+  { ext: "wav", family: "audio", typeName: "WAV audio" },
+  { ext: "ogg", family: "audio", typeName: "Ogg audio" },
+  { ext: "opus", family: "audio", typeName: "Opus audio" },
+  { ext: "flac", family: "audio", typeName: "FLAC audio" },
+  { ext: "zip", family: "archive", typeName: "ZIP archive" },
+  { ext: "cbz", family: "archive", typeName: "Comic book archive" },
+  { ext: "json", family: "json", typeName: "JSON file" },
+  { ext: "txt", family: "text", typeName: "Text document" },
+  { ext: "log", family: "text", typeName: "Log file" },
+  { ext: "ttf", family: "font", typeName: "TrueType font" },
+  { ext: "otf", family: "font", typeName: "OpenType font" },
+  { ext: "woff", family: "font", typeName: "Web font" },
+  { ext: "woff2", family: "font", typeName: "Web font" },
+  { ext: "doc", family: "word", typeName: "Microsoft Word 97-2003 document" },
+  { ext: "ppt", family: "slides", typeName: "Microsoft PowerPoint 97-2003 presentation" },
+];
+
+const SHCHANGE = 'System::Call "shell32::SHChangeNotify(i, i, p, p) (0x08000000, 0, 0, 0)"';
+
+function installBlock({ ext, family, typeName }) {
+  const id = `u_${ext}`;
+  const cls = `Software\\Classes\\UniView.${ext}`;
+  return `
+  ; .${ext} (${family})
+  StrCpy $0 ""
+  ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${ext}\\UserChoice" "ProgId"
+  StrCmp $0 "" ${id}_hkcr
+  Goto ${id}_prev
+${id}_hkcr:
+  ReadRegStr $0 HKCR ".${ext}" ""
+${id}_prev:
+  StrCpy $1 $0 8
+  StrCmp $1 "UniView." ${id}_ignore
+  Goto ${id}_type
+${id}_ignore:
+  StrCpy $0 ""
+${id}_type:
+  StrCpy $3 ""
+  StrCmp $0 "" ${id}_default_type
+  ReadRegStr $3 HKCR "$0" ""
+  StrCmp $3 "" ${id}_default_type
+  Goto ${id}_type_ready
+${id}_default_type:
+  StrCpy $3 "${typeName}"
+${id}_type_ready:
+  StrCpy $2 ""
+  StrCmp $0 "" ${id}_fallback
+  ReadRegStr $2 HKCR "$0\\DefaultIcon" ""
+  StrCmp $2 "" ${id}_appicon
+  StrCmp $2 "%1" ${id}_appicon
+  Goto ${id}_icon_ready
+${id}_appicon:
+  ReadRegStr $2 HKCR "$0\\Application" "ApplicationIcon"
+  StrCmp $2 "" ${id}_fallback
+  Goto ${id}_icon_ready
+${id}_fallback:
+  StrCpy $2 "$INSTDIR\\resources\\filetypes\\${family}.ico"
+${id}_icon_ready:
+  StrCmp $0 "" ${id}_friendly_done
+  ReadRegStr $1 HKCR "$0" "FriendlyTypeName"
+  StrCmp $1 "" ${id}_friendly_done
+  WriteRegStr SHELL_CONTEXT "${cls}" "FriendlyTypeName" "$1"
+${id}_friendly_done:
+  WriteRegStr SHELL_CONTEXT "${cls}" "" "$3"
+  WriteRegExpandStr SHELL_CONTEXT "${cls}\\DefaultIcon" "" "$2"
+  WriteRegStr SHELL_CONTEXT "${cls}\\shell\\open\\command" "" '"$appExe" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities\\FileAssociations" ".${ext}" "UniView.${ext}"
+  WriteRegNone SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"
+  DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.${ext}" "ProgId" "$0"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.${ext}" "Icon" "$2"`;
+}
+
+function uninstallBlock({ ext, family }) {
+  return `
+  ; .${ext} (${family})
+  DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"
+  DeleteRegKey SHELL_CONTEXT "Software\\Classes\\UniView.${ext}"`;
+}
+
+export function generateInstallerNsh() {
+  const install = FILE_TYPES.map(installBlock).join("\n");
+  const uninstall = FILE_TYPES.map(uninstallBlock).join("\n");
+
+  return `; Generated by scripts/gen-installer-nsh.mjs. Do not edit by hand.
+; Registers one ProgID per extension and keeps the previous handler's icon and type name.
+; Fallback icons come from resources\\filetypes, copied there from build\\filetypes by electron-builder.
+
+!macro customInstall
+  WriteRegStr SHELL_CONTEXT "Software\\RegisteredApplications" "UniView" "Software\\UniView\\Capabilities"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities" "ApplicationName" "UniView"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities" "ApplicationDescription" "View documents and other files with UniView."
+
+  ; Older builds registered one UniView.Document class for every format.
+  DeleteRegKey HKCU "Software\\Classes\\UniView.Document"
+  DeleteRegKey HKLM "Software\\Classes\\UniView.Document"
+${install}
+
+  ${SHCHANGE}
+!macroend
+
+!macro customUnInstall
+${uninstall}
+
+  DeleteRegValue SHELL_CONTEXT "Software\\RegisteredApplications" "UniView"
+  DeleteRegKey SHELL_CONTEXT "Software\\UniView\\Capabilities"
+  DeleteRegKey SHELL_CONTEXT "Software\\UniView\\PrevHandlers"
+  DeleteRegKey SHELL_CONTEXT "Software\\Classes\\UniView.Document"
+  DeleteRegKey HKLM "Software\\Classes\\UniView.Document"
+  ${SHCHANGE}
+!macroend
+`;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === __filename) {
+  const out = process.argv[2] ? resolve(process.argv[2]) : DEFAULT_OUT;
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, generateInstallerNsh());
+  console.log(`Generated: ${out}`);
+}
