@@ -17,6 +17,10 @@
     {
       "from": "build/uniview-mcp.cmd",
       "to": "uniview-mcp.cmd"
+    },
+    {
+      "from": "build/filetypes",
+      "to": "filetypes"
     }
   ],
   "asar": true,
@@ -26,6 +30,12 @@
   ],
   "win": {
     "icon": "build/icon.ico",
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg/win-x64",
+        "to": "ffmpeg"
+      }
+    ],
     "target": [
       {
         "target": "nsis",

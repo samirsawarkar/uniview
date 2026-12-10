@@ -1,10 +1,11 @@
 // UniView desktop shell. Serves the shared web UI from uniview://app/ and granted files from uniview-file://.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, nativeImage } from "electron";
-import { createReadStream } from "node:fs";
-import { open, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
+import { open, readFile, stat } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { setupRemote, thumbnailPng } from "./lib/remote-main.mjs";
@@ -14,73 +15,92 @@ import { buildMcpErrorMessage } from "./lib/mcp-runner.mjs";
 import { GrantStore, checkReadArgs, contentType, filesFromArgv, isAllowedUrl, isAppFrame, parseRange, safeJoin } from "./lib/core.mjs";
 import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone } from "./lib/window-lifecycle.mjs";
 import { createAgentConnect } from "./lib/agent-connect.mjs";
+import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
+import { createMediaFiles } from "./lib/media-files.mjs";
 
 
 const here = dirname(fileURLToPath(import.meta.url));
 const DIST = join(here, "..", "dist");
 const MAX_READ = 512 * 1024 * 1024;
-const CSP =
+const MAX_SUBTITLE_BYTES = 20 * 1024 * 1024;
+const PER_FILE_ICON_EXTS = new Set([
+  ".exe", ".lnk", ".ico", ".url", ".cur", ".ani", ".scr", ".cpl", ".msc", ".appref-ms", ".dll",
+]);
+const ICON_SIZES = new Set(["small", "normal", "large"]);
+export const CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: uniview-file:; " +
-  "font-src 'self' data: blob:; media-src 'self' blob: uniview-file:; connect-src 'self' blob: data: uniview-file:; worker-src 'self' blob:; " +
+  "font-src 'self' data: blob:; media-src 'self' blob: uniview-file: uniview-media:; connect-src 'self' blob: data: uniview-file:; worker-src 'self' blob:; " +
   "frame-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+export function isAllowedRequestUrl(url) {
+  return isAllowedUrl(url) || /^uniview-media:/i.test(url);
+}
 
 const grants = new GrantStore();
 const pending = [];
 let win = null;
 const readyWindows = new Set();
 let appAgents = null;
+let mediaCtrl = null;
+let fileIconHandler = null;
 
-protocol.registerSchemesAsPrivileged([
-  { scheme: "uniview", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true, allowServiceWorkers: true } },
-  { scheme: "uniview-file", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
-]);
+if (!process.env.VITEST) {
+  protocol.registerSchemesAsPrivileged([
+    { scheme: "uniview", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, codeCache: true, allowServiceWorkers: true } },
+    { scheme: "uniview-file", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
+    { scheme: "uniview-media", privileges: { standard: true, secure: true, stream: true } },
+  ]);
 
-// Separate profiles (and so separate single-instance locks) for tests that run a host and a client side by side.
-if (!app.isPackaged && process.env.UNIVIEW_USER_DATA) app.setPath("userData", process.env.UNIVIEW_USER_DATA);
+  // Separate profiles (and so separate single-instance locks) for tests that run a host and a client side by side.
+  if (!app.isPackaged && process.env.UNIVIEW_USER_DATA) app.setPath("userData", process.env.UNIVIEW_USER_DATA);
 
-// 8. Early CLI and MCP detection: runs before single-instance lock without creating a window.
-const early = detectEarlyArgv(process.argv, app.isPackaged);
-if (early.isMcp) {
-  process.stderr.write(buildMcpErrorMessage());
-  app.exit(2);
-} else if (early.isCli) {
-  const code = await runEarlyCli({
-    argv: early.cliArgv,
-    ...buildEarlyLaunchOptions({ app, process }),
-  });
-  app.exit(typeof code === "number" ? code : 0);
-} else {
-  appAgents = createAppAgents({
-    app,
-    dialog,
-    ipcMain,
-    fromApp,
-    getWindow: () => win,
-    getWindows: () => BrowserWindow.getAllWindows(),
-    userDataDir: app.getPath("userData"),
-    userGrants: grants,
-  });
-
-  const startRes = await appAgents.start();
-  if (!startRes.ok) {
-    app.quit();
+  // 8. Early CLI and MCP detection: runs before single-instance lock without creating a window.
+  const early = detectEarlyArgv(process.argv, app.isPackaged);
+  if (early.isMcp) {
+    process.stderr.write(buildMcpErrorMessage());
+    app.exit(2);
+  } else if (early.isCli) {
+    const code = await runEarlyCli({
+      argv: early.cliArgv,
+      ...buildEarlyLaunchOptions({ app, process }),
+    });
+    app.exit(typeof code === "number" ? code : 0);
   } else {
-    app.on("second-instance", (_e, argv) => {
-      void openPaths(filesFromArgv(argv, app.isPackaged));
-      if (win) {
-        if (win.isMinimized()) win.restore();
-        win.focus();
-      }
+    appAgents = createAppAgents({
+      app,
+      dialog,
+      ipcMain,
+      fromApp,
+      getWindow: () => win,
+      getWindows: () => BrowserWindow.getAllWindows(),
+      userDataDir: app.getPath("userData"),
+      userGrants: grants,
     });
-    // macOS delivers Finder opens as events, possibly before the app is ready.
-    app.on("open-file", (e, path) => {
-      e.preventDefault();
-      void openPaths([path]);
-    });
-    app.whenReady().then(start, (err) => {
-      dialog.showErrorBox("UniView could not start", String(err?.stack ?? err));
+
+    const startRes = await appAgents.start();
+    if (!startRes.ok) {
       app.quit();
-    });
+    } else {
+      app.on("second-instance", (_e, argv) => {
+        void openPaths(filesFromArgv(argv, app.isPackaged));
+        if (win) {
+          if (win.isMinimized()) win.restore();
+          win.focus();
+        }
+      });
+      // macOS delivers Finder opens as events, possibly before the app is ready.
+      app.on("open-file", (e, path) => {
+        e.preventDefault();
+        void openPaths([path]);
+      });
+      app.on("before-quit", () => {
+        mediaCtrl?.killAll();
+      });
+      app.whenReady().then(start, (err) => {
+        dialog.showErrorBox("UniView could not start", String(err?.stack ?? err));
+        app.quit();
+      });
+    }
   }
 }
 
@@ -106,7 +126,8 @@ async function openPaths(paths) {
 
 async function serveApp(request) {
   const url = new URL(request.url);
-  const file = url.pathname === "/" ? join(DIST, "index.html") : safeJoin(DIST, url.pathname);
+  const indexPath = join(DIST, "index.html");
+  const file = url.pathname === "/" ? indexPath : safeJoin(DIST, url.pathname);
   if (!file) return new Response("Not found", { status: 404 });
   try {
     const s = await stat(file);
@@ -157,7 +178,7 @@ async function serveFile(request) {
 
 function lockDown(ses) {
   // Offline guarantee: nothing but the app's own schemes can load, so no document can phone home.
-  ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !isAllowedUrl(details.url) }));
+  ses.webRequest.onBeforeRequest((details, cb) => cb({ cancel: !isAllowedRequestUrl(details.url) }));
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setSpellCheckerEnabled?.(false);
@@ -168,11 +189,442 @@ function fromApp(event) {
   return isAppFrame(event.senderFrame);
 }
 
-function guard(handler) {
+function guard(handler, checkApp = fromApp) {
   return (event, ...args) => {
-    if (!fromApp(event)) throw new Error("Request refused: unknown sender");
+    if (!checkApp(event)) throw new Error("Request refused: unknown sender");
     return handler(event, ...args);
   };
+}
+
+let cachedFfmpeg = null;
+let cachedFfmpegKey = "";
+function resolveFfmpegBins() {
+  const dir = app.isPackaged
+    ? join(process.resourcesPath, "ffmpeg")
+    : join(here, "..", "vendor", "ffmpeg", "win-x64");
+  const ext = process.platform === "win32" ? ".exe" : "";
+  const ffmpegPath = join(dir, `ffmpeg${ext}`);
+  const ffprobePath = join(dir, `ffprobe${ext}`);
+  if (!existsSync(ffmpegPath) || !existsSync(ffprobePath)) return null;
+  return { ffmpegPath, ffprobePath };
+}
+
+function getFfmpeg() {
+  const bins = resolveFfmpegBins();
+  if (!bins) return null;
+  const key = `${bins.ffmpegPath}|${bins.ffprobePath}`;
+  if (!cachedFfmpeg || cachedFfmpegKey !== key) {
+    cachedFfmpeg = createFfmpegMedia(bins);
+    cachedFfmpegKey = key;
+  }
+  return cachedFfmpeg;
+}
+
+function decodeSubtitleText(buf) {
+  const view = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  if (view[0] === 0xef && view[1] === 0xbb && view[2] === 0xbf) {
+    return new TextDecoder("utf-8").decode(view.subarray(3));
+  }
+  if (view[0] === 0xff && view[1] === 0xfe) {
+    return new TextDecoder("utf-16le").decode(view.subarray(2));
+  }
+  if (view[0] === 0xfe && view[1] === 0xff) {
+    return new TextDecoder("utf-16be").decode(view.subarray(2));
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(view);
+  } catch {
+    return new TextDecoder("windows-1252").decode(view);
+  }
+}
+
+function formatAudioLabel(a, index) {
+  const parts = [a.title, a.language, a.codec ? a.codec.toUpperCase() : "", a.channels ? `${a.channels}ch` : ""].filter(Boolean);
+  return parts.join(" · ") || `Track ${index + 1}`;
+}
+
+function formatSubtitleLabel(s, index) {
+  const base = s.title || s.language || `Track ${index + 1}`;
+  return s.forced && !/forced/i.test(base) ? `${base} (forced)` : base;
+}
+
+function sanitizeCaps(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  return {
+    h264: Boolean(raw.h264),
+    hevc: Boolean(raw.hevc),
+    vp9: Boolean(raw.vp9),
+    av1: Boolean(raw.av1),
+    vp8: Boolean(raw.vp8),
+    aac: Boolean(raw.aac),
+    opus: Boolean(raw.opus),
+    mp3: Boolean(raw.mp3),
+    flac: Boolean(raw.flac),
+    vorbis: raw.vorbis === undefined ? undefined : Boolean(raw.vorbis),
+    mp4: raw.mp4 !== false,
+    webm: raw.webm !== false,
+  };
+}
+
+export function createMediaControllers({
+  grants,
+  appAgents,
+  getFfmpeg: resolveFfmpeg,
+  mediaFiles = createMediaFiles(),
+  dialog,
+  BrowserWindow,
+  fromApp: checkApp = fromApp,
+  statFile = stat,
+  readFileBytes = readFile,
+}) {
+  const streams = new Map();
+  const windowSecrets = new Map();
+
+  function resolveGranted(token, scopeId) {
+    if (typeof token !== "string" || !token) return null;
+    if (scopeId) {
+      const agentEntry = appAgents?.getGrant?.(token, String(scopeId));
+      return agentEntry && agentEntry.handle ? { isAgent: true } : null;
+    }
+    const entry = grants.get(token);
+    if (entry) return entry.handle ? { isAgent: true } : { path: entry.path, isAgent: false };
+    const agentEntry = appAgents?.getGrant?.(token);
+    if (agentEntry && agentEntry.handle) return { isAgent: true };
+    return null;
+  }
+
+  function resolveWindowId(event) {
+    const winObj = BrowserWindow?.fromWebContents?.(event.sender);
+    return winObj?.id ?? event.sender?.id ?? 0;
+  }
+
+  function getWindowSecret(webContentsId, windowId) {
+    let rec = windowSecrets.get(webContentsId);
+    if (!rec) {
+      rec = { windowId, secret: randomBytes(16).toString("hex") };
+      windowSecrets.set(webContentsId, rec);
+    }
+    return rec.secret;
+  }
+
+  function revokeStreamsForToken(token) {
+    for (const [id, entry] of streams.entries()) {
+      if (entry.token === token) {
+        streams.delete(id);
+        entry.handle?.kill?.();
+      }
+    }
+  }
+
+  function revokeWindowStreams(windowId) {
+    for (const [id, entry] of streams.entries()) {
+      if (entry.windowId === windowId) {
+        streams.delete(id);
+        entry.handle?.kill?.();
+      }
+    }
+    for (const [wcId, rec] of windowSecrets.entries()) {
+      if (rec.windowId === windowId) windowSecrets.delete(wcId);
+    }
+  }
+
+  function killAll() {
+    for (const entry of streams.values()) {
+      entry.handle?.kill?.();
+    }
+    streams.clear();
+    windowSecrets.clear();
+    resolveFfmpeg()?.killAll?.();
+  }
+
+  const wrap = (fn) => guard(fn, checkApp);
+
+  const handlers = {
+    "media:info": wrap(async (_e, token, scopeId, caps) => {
+      const resolved = resolveGranted(token, scopeId);
+      if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
+      const ffmpeg = resolveFfmpeg();
+      if (!ffmpeg) return null;
+      const probe = await ffmpeg.probe(resolved.path);
+      if (!probe || "error" in probe) return null;
+
+      let planMode;
+      if (caps && typeof caps === "object") {
+        await ffmpeg.encoders();
+        planMode = ffmpeg.planPlayback(probe, sanitizeCaps(caps))?.mode;
+      }
+
+      const stats = {};
+      if (probe.formatName) stats.Format = probe.formatName;
+      const v0 = probe.video?.[0];
+      if (v0) {
+        const fps = v0.fps ? ` @ ${Math.round(v0.fps * 100) / 100} fps` : "";
+        stats.Video = `${v0.codec} ${v0.width}×${v0.height}${fps}`;
+      }
+      const a0 = probe.audio?.find((a) => a.default) ?? probe.audio?.[0];
+      if (a0) {
+        stats.Audio = `${a0.codec}${a0.channels ? ` (${a0.channels} ch)` : ""}`;
+      }
+      if (probe.tags?.title) stats.Title = probe.tags.title;
+      if (probe.tags?.artist) stats.Artist = probe.tags.artist;
+      if (probe.tags?.album) stats.Album = probe.tags.album;
+
+      let cover;
+      if (probe.hasCover && probe.video.length === 0 && typeof ffmpeg.cover === "function") {
+        const cov = await ffmpeg.cover(resolved.path);
+        if (cov && "dataUrl" in cov) cover = cov.dataUrl;
+      }
+
+      return {
+        duration: probe.duration || undefined,
+        chapters: probe.chapters ?? [],
+        audioTracks: (probe.audio ?? []).map((a, i) => ({ id: a.index, label: formatAudioLabel(a, i) })),
+        subtitleTracks: (probe.subtitles ?? [])
+          .filter((s) => !s.bitmap)
+          .map((s, i) => ({ index: s.index, label: formatSubtitleLabel(s, i), language: s.language })),
+        stats,
+        cover,
+        planMode,
+      };
+    }),
+
+    "media:siblings": wrap(async (_e, token) => {
+      const resolved = resolveGranted(token);
+      if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return [];
+      const list = await mediaFiles.siblings(resolved.path);
+      return list.map((s) => ({
+        token: grants.grant(s.path, s.size),
+        name: s.name,
+        path: s.path,
+        size: s.size,
+      }));
+    }),
+
+    "media:subtitles": wrap(async (_e, token) => {
+      const resolved = resolveGranted(token);
+      if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return [];
+      const out = [];
+      const sidecars = await mediaFiles.sidecarSubtitles(resolved.path);
+      for (const s of sidecars) {
+        try {
+          const st = await statFile(s.path);
+          if (!st.isFile()) continue;
+          const subToken = grants.grant(s.path, st.size);
+          out.push({
+            id: `sidecar:${subToken}`,
+            token: subToken,
+            name: basename(s.path),
+            size: st.size,
+            label: s.label,
+            language: s.language,
+            kind: "sidecar",
+          });
+        } catch {
+          // skip unreadable sidecars
+        }
+      }
+      const ffmpeg = resolveFfmpeg();
+      if (ffmpeg) {
+        const probe = await ffmpeg.probe(resolved.path);
+        if (probe && !("error" in probe)) {
+          const textSubs = (probe.subtitles ?? []).filter((s) => !s.bitmap);
+          textSubs.forEach((s, i) => {
+            out.push({
+              id: `embedded:${s.index}`,
+              label: formatSubtitleLabel(s, i),
+              language: s.language,
+              kind: "embedded",
+            });
+          });
+        }
+      }
+      return out;
+    }),
+
+    "media:subtitle-embedded": wrap(async (_e, token, index, scopeId) => {
+      const resolved = resolveGranted(token, scopeId);
+      if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
+      if (!Number.isInteger(index) || index < 0) throw new Error("Invalid subtitle index");
+      const ffmpeg = resolveFfmpeg();
+      if (!ffmpeg) return null;
+      const res = await ffmpeg.extractSubtitle(resolved.path, index);
+      return res && "vtt" in res ? res.vtt : null;
+    }),
+
+    "media:stream": wrap(async (event, token, opts) => {
+      const resolved = resolveGranted(token, opts?.scopeId);
+      if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
+      const ffmpeg = resolveFfmpeg();
+      if (!ffmpeg) return null;
+      const probe = await ffmpeg.probe(resolved.path);
+      if (!probe || "error" in probe) return null;
+      await ffmpeg.encoders();
+      const plan = ffmpeg.planPlayback(probe, sanitizeCaps(opts?.caps));
+      if (!plan || plan.mode === "unsupported") return null;
+
+      const windowId = resolveWindowId(event);
+      const webContentsId = event.sender?.id ?? windowId;
+      revokeStreamsForToken(token);
+
+      const start = typeof opts?.start === "number" && Number.isFinite(opts.start) && opts.start > 0 ? opts.start : 0;
+      const audioIndex = Number.isInteger(opts?.audioIndex) && opts.audioIndex >= 0 ? opts.audioIndex : undefined;
+      const selectedAudio =
+        audioIndex !== undefined
+          ? probe.audio?.find((a) => a.index === audioIndex)
+          : probe.audio?.find((a) => a.default) ?? probe.audio?.[0];
+
+      const streamId = randomBytes(16).toString("hex");
+      const windowSecret = getWindowSecret(webContentsId, windowId);
+      const streamKey = `${streamId}:${windowSecret}`;
+      streams.set(streamKey, {
+        streamId,
+        windowSecret,
+        windowId,
+        webContentsId,
+        token,
+        filePath: resolved.path,
+        start,
+        audioIndex,
+        plan,
+        audioChannels: selectedAudio?.channels,
+        handle: null,
+      });
+
+      return {
+        url: `uniview-media://${streamId}/${windowSecret}/`,
+        startOffset: start,
+        duration: probe.duration || 0,
+        mode: plan.mode === "transcode" ? "transcode" : "remux",
+      };
+    }),
+
+    "media:pick-subtitle": wrap(async (event) => {
+      const parent = BrowserWindow?.fromWebContents?.(event.sender);
+      const res = await dialog.showOpenDialog(parent, {
+        properties: ["openFile"],
+        title: "Load subtitle file",
+        filters: [{ name: "Subtitles", extensions: ["srt", "vtt", "ass", "ssa"] }],
+      });
+      if (res.canceled || !res.filePaths?.[0]) return null;
+      const filePath = res.filePaths[0];
+      const st = await statFile(filePath);
+      if (!st.isFile() || st.size > MAX_SUBTITLE_BYTES) {
+        throw new Error("This subtitle file is larger than 20 MB, the most UniView reads at once.");
+      }
+      const buf = await readFileBytes(filePath);
+      return { label: basename(filePath), text: decodeSubtitleText(buf) };
+    }),
+  };
+
+  function handleMediaProtocol(request) {
+    let streamId = "";
+    let windowSecret = "";
+    try {
+      const parsed = new URL(request.url);
+      streamId = parsed.hostname;
+      windowSecret = parsed.pathname.replace(/^\/+|\/+$/g, "");
+    } catch {
+      return new Response("Bad Request", { status: 400 });
+    }
+    const entry =
+      /^[0-9a-f]{32}$/.test(streamId) && /^[0-9a-f]{32}$/.test(windowSecret)
+        ? streams.get(`${streamId}:${windowSecret}`)
+        : undefined;
+    if (!entry) return new Response("Forbidden", { status: 403 });
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method Not Allowed", { status: 405 });
+    }
+    const ffmpeg = resolveFfmpeg();
+    if (!ffmpeg) return new Response("Service Unavailable", { status: 503 });
+
+    if (entry.handle) {
+      entry.handle.kill();
+      entry.handle = null;
+    }
+
+    const handle = ffmpeg.stream(entry.filePath, {
+      start: entry.start,
+      audioIndex: entry.audioIndex,
+      plan: entry.plan,
+      audioChannels: entry.audioChannels,
+    });
+    entry.handle = handle;
+    handle.stream.on("error", () => {});
+    request.signal?.addEventListener("abort", () => handle.kill(), { once: true });
+
+    if (request.method === "HEAD") {
+      handle.kill();
+      entry.handle = null;
+      return new Response(null, {
+        status: 200,
+        headers: { "Content-Type": handle.contentType || "application/octet-stream", "Cache-Control": "no-store" },
+      });
+    }
+
+    return new Response(Readable.toWeb(handle.stream), {
+      status: 200,
+      headers: { "Content-Type": handle.contentType || "application/octet-stream", "Cache-Control": "no-store" },
+    });
+  }
+
+  return { handlers, handleMediaProtocol, revokeWindowStreams, killAll };
+}
+
+export function createFileIconHandler({
+  grants,
+  appAgents,
+  app: electronApp,
+  fromApp: checkApp = fromApp,
+}) {
+  const cache = new Map();
+  const MAX_CACHE = 500;
+
+  return guard(async (_e, token, size = "normal", scopeId) => {
+    if (typeof token !== "string" || !token) throw new Error("Request refused: unknown token");
+    const iconSize = typeof size === "string" && ICON_SIZES.has(size) ? size : null;
+    if (!iconSize) throw new Error("Invalid icon size");
+
+    if (scopeId) {
+      const agentEntry = appAgents?.getGrant?.(token, String(scopeId));
+      if (agentEntry && agentEntry.handle) return null;
+      throw new Error("Request refused: unknown token");
+    }
+
+    const entry = grants.get(token);
+    if (!entry) {
+      const agentEntry = appAgents?.getGrant?.(token);
+      if (agentEntry && agentEntry.handle) return null;
+      throw new Error("Request refused: unknown token");
+    }
+    if (entry.handle) return null;
+
+    const filePath = entry.path;
+    const ext = extname(filePath).toLowerCase();
+    const bypassCache = PER_FILE_ICON_EXTS.has(ext) || !ext;
+    const key = bypassCache ? "" : `${ext}|${iconSize}`;
+    if (!bypassCache && cache.has(key)) return cache.get(key);
+
+    try {
+      const img = await electronApp.getFileIcon(filePath, { size: iconSize });
+      if (!img || img.isEmpty()) return null;
+      const png = new Uint8Array(img.toPNG());
+      if (!bypassCache) {
+        if (cache.size >= MAX_CACHE) {
+          const firstKey = cache.keys().next().value;
+          if (firstKey !== undefined) cache.delete(firstKey);
+        }
+        cache.set(key, png);
+      }
+      return png;
+    } catch {
+      return null;
+    }
+  }, checkApp);
 }
 
 function registerIpc() {
@@ -289,6 +741,19 @@ function registerIpc() {
     if (client !== "claude" && client !== "codex") throw new Error("Invalid client");
     return getAgentConnect().disconnect(client);
   }));
+  fileIconHandler = createFileIconHandler({ grants, appAgents, app, fromApp });
+  ipcMain.handle("uniview:file-icon", fileIconHandler);
+  mediaCtrl = createMediaControllers({
+    grants,
+    appAgents,
+    getFfmpeg,
+    dialog,
+    BrowserWindow,
+    fromApp,
+  });
+  for (const [channel, handler] of Object.entries(mediaCtrl.handlers)) {
+    ipcMain.handle(channel, handler);
+  }
 }
 
 let agentConnect = null;
@@ -372,6 +837,7 @@ async function start() {
   protocol.handle("uniview-file", serveFile);
   lockDown(session.defaultSession);
   registerIpc();
+  protocol.handle("uniview-media", mediaCtrl.handleMediaProtocol);
   await setupRemote({ fromApp, getWindow: () => win });
   buildMenu();
 
@@ -410,6 +876,7 @@ async function createWindow() {
       navigateOnDragDrop: false,
     },
   });
+  const windowId = window.id;
   window.webContents.setVisualZoomLevelLimits(1, 1);
   if (!win) win = window;
   window.webContents.on("before-input-event", (event, input) => {
@@ -433,6 +900,7 @@ async function createWindow() {
     }
   });
   window.on("closed", () => {
+    mediaCtrl?.revokeWindowStreams(windowId);
     readyWindows.delete(window);
     if (win === window) {
       win = BrowserWindow.getAllWindows().find((candidate) => candidate !== window && !candidate.isDestroyed()) ?? null;
@@ -442,4 +910,6 @@ async function createWindow() {
   await window.loadURL("uniview://app/index.html");
 }
 
-app.on("window-all-closed", () => app.quit());
+if (!process.env.VITEST) {
+  app.on("window-all-closed", () => app.quit());
+}
