@@ -8,6 +8,7 @@ import {
   flattenJson,
   matchRowIndices,
   parseJsonText,
+  prettyJson,
   rowsValue,
   visibleRowIndices,
   type JsonRow,
@@ -172,5 +173,62 @@ describe("row values and copy text", () => {
     expect(copyText(rows, at("$.a[0]"))).toBe("1");
     expect(copyText(rows, at("$.c"))).toBe("null");
     expect(copyText(rows, at("$.a[1]"))).toBe('{\n  "b": "x"\n}');
+  });
+
+  it("copies a 10,000-level container without overflowing the stack", () => {
+    const deep = parseJsonText("[".repeat(10_000) + "]".repeat(10_000));
+    expect(deep.ok).toBe(true);
+    if (!deep.ok) return;
+    const flat = flattenJson(deep.value);
+    const text = copyText(flat.rows, 0);
+    expect((text!.match(/\[/g) ?? []).length).toBe(10_000);
+  });
+});
+
+describe("truncated subtrees", () => {
+  const text = '{"keep":[1,2],"cut":{"a":1,"b":2,"c":3}}';
+  const flat = (() => {
+    const parse = parseJsonText(text);
+    if (!parse.ok) throw new Error("fixture failed");
+    // Rows: $, $.keep, $.keep[0], $.keep[1], $.cut — the cap lands before $.cut's children.
+    return flattenJson(parse.value, { maxRows: 5 });
+  })();
+  const at = (path: string) => flat.rows.findIndex((r) => r.path === path);
+
+  it("marks the containers whose children the row cap left out, and only those", () => {
+    expect(flat.truncated).toBe(true);
+    expect(flat.rows[at("$")]!.truncated).toBe(true);
+    expect(flat.rows[at("$.cut")]!.truncated).toBe(true);
+    expect(flat.rows[at("$.keep")]!.truncated).toBe(false);
+    expect(flat.rows[at("$.keep[0]")]!.truncated).toBe(false);
+  });
+
+  it("refuses to copy a truncated container and copies complete siblings", () => {
+    expect(copyText(flat.rows, at("$"))).toBeNull();
+    // Without the guard this returned "{}": partial JSON presented as the whole value.
+    expect(copyText(flat.rows, at("$.cut"))).toBeNull();
+    expect(copyText(flat.rows, at("$.keep"))).toBe("[\n  1,\n  2\n]");
+    expect(copyText(flat.rows, at("$.keep[1]"))).toBe("2");
+  });
+});
+
+describe("prettyJson", () => {
+  it("matches JSON.stringify with a two-space indent", () => {
+    const value: JsonValue = { a: [1, { b: "x" }], c: null, d: [], e: true, f: 'q"\\n' };
+    expect(prettyJson(value)).toBe(JSON.stringify(value, null, 2));
+    expect(prettyJson(42)).toBe("42");
+    expect(prettyJson({})).toBe("{}");
+    expect(prettyJson([])).toBe("[]");
+    expect(prettyJson("a\tb")).toBe('"a\\tb"');
+  });
+
+  it("pretty-prints a 10,000-level document without overflowing the stack", () => {
+    const deep = JSON.parse("[".repeat(10_000) + "]".repeat(10_000)) as JsonValue;
+    expect(() => JSON.stringify(deep, null, 2)).toThrow(RangeError);
+    const text = prettyJson(deep);
+    expect(text.startsWith("[\n")).toBe(true);
+    expect((text.match(/\[/g) ?? []).length).toBe(10_000);
+    expect((text.match(/\]/g) ?? []).length).toBe(10_000);
+    expect(text).toContain("[]");
   });
 });

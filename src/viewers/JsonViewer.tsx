@@ -9,6 +9,7 @@ import {
   type UIEvent,
 } from "react";
 import { decodeText } from "../core/zip";
+import { formatBytes } from "../core/errors";
 import type { FileSource } from "../core/types";
 import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./common";
 import {
@@ -19,6 +20,7 @@ import {
   flattenJson,
   matchRowIndices,
   parseJsonText,
+  prettyJson,
   rowsValue,
   visibleRowIndices,
   type JsonParse,
@@ -47,7 +49,9 @@ type Data =
   | { status: "idle" }
   | { status: "working" }
   | { status: "ok"; rows: JsonRow[]; truncated: boolean; note: string | null; offThread: boolean }
-  | { status: "error"; error: JsonParseError };
+  | { status: "error"; error: JsonParseError }
+  /** Too big to parse in-page and no worker to hand it to: only the raw text is shown. */
+  | { status: "unparsed"; note: string };
 
 interface SavedState {
   mode?: Mode;
@@ -87,7 +91,7 @@ function saveState(key: string, patch: SavedState): void {
   }
 }
 
-/** Parse and flatten off the main thread for large files; inline parse for small ones or no workers. */
+/** Parse and flatten off the main thread for large files; inline parse for small ones. */
 function useJsonData(text: string | undefined): Data {
   const [data, setData] = useState<Data>({ status: "idle" });
 
@@ -106,10 +110,20 @@ function useJsonData(text: string | undefined): Data {
       const flat = flattenJson(parse.value);
       setData({ status: "ok", rows: flat.rows, truncated: flat.truncated, note: parse.note, offThread });
     };
-    // ponytail: no worker (old WebView, blocked module worker) means a main-thread parse of a big
-    // file; the honest fix is a blocking guard, the upgrade path is a fallback worker chunk.
-    const inline = () => apply(parseJsonText(text), false);
-    if (text.length < WORKER_MIN || typeof Worker === "undefined") {
+    // Above 1 MB a main-thread parse freezes the tab for seconds, so when no worker can take the
+    // file the raw text is the honest answer; below 1 MB the inline parse is imperceptible.
+    const inline = () => {
+      if (cancelled) return;
+      if (text.length >= WORKER_MIN) {
+        setData({
+          status: "unparsed",
+          note: `${formatBytes(text.length)} is too large to parse on the main thread and the background parser is unavailable. Showing the raw text.`,
+        });
+        return;
+      }
+      apply(parseJsonText(text), false);
+    };
+    if (typeof Worker === "undefined") {
       inline();
       return;
     }
@@ -120,10 +134,14 @@ function useJsonData(text: string | undefined): Data {
       inline();
       return;
     }
+    // One answer per worker: stop it as soon as it has spoken so it does not sit on its copy.
+    const stop = () => worker.terminate();
     setData({ status: "working" });
     worker.onmessage = (e: MessageEvent<JsonWorkerResponse>) => {
       const msg = e.data;
-      if (cancelled || !msg || msg.id !== 1) return;
+      if (!msg || msg.id !== 1) return;
+      stop();
+      if (cancelled) return;
       if (msg.ok) {
         setData({ status: "ok", rows: msg.rows, truncated: msg.truncated, note: msg.note, offThread: true });
       } else {
@@ -131,13 +149,14 @@ function useJsonData(text: string | undefined): Data {
       }
     };
     worker.onerror = () => {
-      if (!cancelled) inline();
+      stop();
+      inline();
     };
     const request: JsonWorkerRequest = { id: 1, text };
     worker.postMessage(request);
     return () => {
       cancelled = true;
-      worker.terminate();
+      stop();
     };
   }, [text]);
 
@@ -236,6 +255,11 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
   const focusedRowIndex = visible[focusIndex];
   const focusedRow = focusedRowIndex === undefined ? null : (rows[focusedRowIndex] ?? null);
 
+  // The match the filter is on: the focused row when it is a hit, else the first hit.
+  const focusedMatch = matches && focusedRowIndex !== undefined ? matches.indexOf(focusedRowIndex) : -1;
+  const currentMatch = matches && matches.length > 0 ? Math.max(0, focusedMatch) : -1;
+  const currentMatchRow = matches && currentMatch >= 0 ? matches[currentMatch] : undefined;
+
   const setOpen = (path: string, open: boolean) => {
     const next = new Set(openPaths);
     if (open) next.add(path);
@@ -259,7 +283,26 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
     }
   };
 
-  const copy = async (label: string, value: string) => {
+  /** Jump to the next/previous filter match, opening its ancestors and scrolling it into view. */
+  const goToMatch = (step: 1 | -1) => {
+    if (!matches || matches.length === 0) return;
+    const count = matches.length;
+    const next = focusedMatch < 0 ? (step === 1 ? 0 : count - 1) : (focusedMatch + step + count) % count;
+    const rowIndex = matches[next]!;
+    // Keeping the path expanded means clearing the filter leaves the user where they were.
+    const open = new Set(openPaths);
+    for (let i = rows[rowIndex]?.parent ?? -1; i >= 0; i = rows[i]?.parent ?? -1) {
+      const row = rows[i];
+      if (!row) break;
+      if (row.childCount > 0) open.add(row.path);
+    }
+    setExpanded(open);
+    const position = visiblePosition.get(rowIndex);
+    if (position !== undefined) focusRow(position);
+  };
+
+  const copy = async (label: string, value: string | null) => {
+    if (value === null) return;
     try {
       await navigator.clipboard?.writeText(value);
       setCopied(label);
@@ -302,6 +345,18 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
         break;
       }
       case "Enter":
+      case "F3": {
+        if (matches && matches.length > 0) {
+          e.preventDefault();
+          goToMatch(e.shiftKey ? -1 : 1);
+          break;
+        }
+        if (e.key !== "Enter") break;
+        e.preventDefault();
+        if (row.childCount > 0) setOpen(row.path, !isOpen);
+        else if (rowIndex !== undefined) void copy("value", copyText(rows, rowIndex));
+        break;
+      }
       case " ":
         e.preventDefault();
         if (row.childCount > 0) setOpen(row.path, !isOpen);
@@ -344,12 +399,30 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
 
   const pretty = useMemo(() => {
     if (mode !== "pretty" || data.status !== "ok" || data.rows.length === 0) return "";
-    return JSON.stringify(rowsValue(data.rows, 0), null, 2);
+    return prettyJson(rowsValue(data.rows, 0));
   }, [mode, data]);
 
-  useReady(data.status === "ok" || data.status === "error", onReady);
+  useReady(data.status === "ok" || data.status === "error" || data.status === "unparsed", onReady);
 
   if (text === undefined || data.status === "idle" || data.status === "working") return <Loading />;
+
+  if (data.status === "unparsed") {
+    return (
+      <div className="viewer json-viewer">
+        <Toolbar>
+          <span className="muted small">Raw data</span>
+          <Spacer />
+          <span className="warn small" data-testid="json-unparsed-note" role="status">
+            {data.note}
+          </span>
+          <button onClick={() => void copy("all", text)}>Copy all</button>
+        </Toolbar>
+        <ZoomWrapper active={active}>
+          <CodeBlock text={text} language="json" wrap={false} />
+        </ZoomWrapper>
+      </div>
+    );
+  }
 
   if (data.status === "error") {
     return (
@@ -393,12 +466,19 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
               type="search"
               aria-label="Filter JSON"
               placeholder="Filter keys and values"
+              title="Enter or F3: next match · Shift+Enter / Shift+F3: previous match"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.stopPropagation();
                   setQuery("");
+                  return;
+                }
+                if ((e.key === "Enter" || e.key === "F3") && matches && matches.length > 0) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  goToMatch(e.shiftKey ? -1 : 1);
                 }
               }}
             />
@@ -429,8 +509,8 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
         )}
         <Spacer />
         {matches && mode === "tree" && (
-          <span className="muted small" data-testid="json-match-count">
-            {matches.length} of {rowCount}
+          <span className="muted small" data-testid="json-match-count" aria-live="polite">
+            {matches.length === 0 ? "0 of 0" : `${currentMatch + 1} of ${matches.length}`}
           </span>
         )}
         {data.note && <span className="muted small json-note">{data.note}</span>}
@@ -486,7 +566,9 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
                         aria-level={row.depth + 1}
                         aria-expanded={row.childCount > 0 ? open : undefined}
                         aria-selected={position === focusIndex}
-                        className={`json-row${position === focusIndex ? " focused" : ""}`}
+                        className={`json-row${position === focusIndex ? " focused" : ""}${
+                          rowIndex === currentMatchRow ? " current" : ""
+                        }`}
                         title={row.path}
                         style={rowStyle}
                         onClick={() => focusRow(position)}
@@ -557,6 +639,8 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
               </span>
               <span className="muted small">{describe(focusedRow)}</span>
               <button
+                disabled={focusedRow.truncated}
+                title={copyRefused(focusedRow)}
                 onClick={() => focusedRowIndex !== undefined && void copy("value", copyText(rows, focusedRowIndex))}
               >
                 Copy value
@@ -576,6 +660,8 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
         <div className="json-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
           <button
             role="menuitem"
+            disabled={rows[menu.row]!.truncated}
+            title={copyRefused(rows[menu.row]!)}
             onClick={() => {
               void copy("value", copyText(rows, menu.row));
               setMenu(null);
@@ -607,6 +693,12 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
       )}
     </div>
   );
+}
+
+/** Tooltip for a disabled Copy value: the row index is missing the children of this container. */
+function copyRefused(row: JsonRow): string | undefined {
+  if (!row.truncated) return undefined;
+  return `Subtree truncated at ${MAX_ROWS.toLocaleString()} rows — copy it from Raw instead`;
 }
 
 function describe(row: JsonRow): string {

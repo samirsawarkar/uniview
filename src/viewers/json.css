@@ -44,6 +44,12 @@
   background: var(--bg-2);
 }
 
+/* The filter's current match: marked even when the row does not hold keyboard focus. */
+.json-viewer .json-row.current {
+  background: var(--bg-3);
+  box-shadow: inset 2px 0 0 var(--fg-2);
+}
+
 .json-viewer .json-row.focused {
   background: var(--bg-3);
   box-shadow: inset 2px 0 0 var(--accent);

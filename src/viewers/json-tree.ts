@@ -23,6 +23,12 @@ export interface JsonRow {
   text: string;
   /** Primitive value; null for containers. */
   value: string | number | boolean | null;
+  /**
+   * True when MAX_ROWS cut this container's children out of the row index: the row count says
+   * `childCount` but the rows behind it are missing, so rebuilding the value would invent a
+   * partial document. Copy and pretty-print refuse instead of lying.
+   */
+  truncated: boolean;
 }
 
 export interface JsonParseError {
@@ -125,6 +131,7 @@ export function flattenJson(value: JsonValue, opts: { maxRows?: number } = {}): 
       childCount: 0,
       text: container ? "" : JSON.stringify(item.value),
       value: container ? null : (item.value as string | number | boolean | null),
+      truncated: false,
     });
     if (kind === "array") {
       const items = item.value as JsonValue[];
@@ -153,6 +160,13 @@ export function flattenJson(value: JsonValue, opts: { maxRows?: number } = {}): 
           parent: rowIndex,
         });
       }
+    }
+  }
+  // Anything still pending was never indexed, so every row on its ancestor chain has children
+  // missing from the index. Walk up from each pending parent and stop at the first marked row.
+  if (truncated) {
+    for (const item of pending) {
+      for (let i = item.parent; i >= 0 && !rows[i]!.truncated; i = rows[i]!.parent) rows[i]!.truncated = true;
     }
   }
   return { rows, truncated };
@@ -245,12 +259,70 @@ export function rowsValue(rows: readonly JsonRow[], index: number): JsonValue {
 }
 
 /** Text for `Copy value`: a string copies raw, a container copies pretty-printed JSON. */
-export function copyText(rows: readonly JsonRow[], index: number): string {
+export function copyText(rows: readonly JsonRow[], index: number): string | null {
   const row = rows[index];
-  if (!row) return "";
+  if (!row) return null;
   if (row.kind === "string") return String(row.value);
-  if (row.kind === "object" || row.kind === "array") return JSON.stringify(rowsValue(rows, index), null, 2);
+  if (row.kind === "object" || row.kind === "array") {
+    if (row.truncated) return null;
+    return prettyJson(rowsValue(rows, index));
+  }
   return row.text;
+}
+
+/**
+ * Indent stops growing past this depth. A 10,000-level document would otherwise indent past
+ * 20,000 columns, i.e. ~100 MB of spaces for one file.
+ */
+const MAX_INDENT = 32;
+
+function childrenOf(value: JsonValue): [string | null, JsonValue][] | null {
+  if (Array.isArray(value)) return value.map((child) => [null, child]);
+  if (value !== null && typeof value === "object") return Object.entries(value);
+  return null;
+}
+
+function scalarText(value: JsonValue): string {
+  if (value === null) return "null";
+  if (typeof value === "string") return JSON.stringify(value);
+  return String(value);
+}
+
+/**
+ * `JSON.stringify(value, null, 2)` with an explicit stack: the recursive builtin throws RangeError
+ * on a deeply nested document, which is exactly the file a pretty view is most useful for.
+ */
+export function prettyJson(value: JsonValue, indent = "  "): string {
+  const out: string[] = [];
+  const steps: (string | { value: JsonValue; depth: number })[] = [{ value, depth: 0 }];
+  while (steps.length > 0) {
+    const step = steps.pop()!;
+    if (typeof step === "string") {
+      out.push(step);
+      continue;
+    }
+    const entries = childrenOf(step.value);
+    if (entries === null) {
+      out.push(scalarText(step.value));
+      continue;
+    }
+    const isArray = Array.isArray(step.value);
+    if (entries.length === 0) {
+      out.push(isArray ? "[]" : "{}");
+      continue;
+    }
+    const inner = indent.repeat(Math.min(step.depth + 1, MAX_INDENT));
+    const outer = indent.repeat(Math.min(step.depth, MAX_INDENT));
+    out.push(isArray ? "[" : "{");
+    steps.push(`\n${outer}${isArray ? "]" : "}"}`);
+    // Pushed back to front so the stack pops them in document order.
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const [key, child] = entries[i]!;
+      steps.push({ value: child, depth: step.depth + 1 });
+      steps.push(`${i === 0 ? "\n" : ",\n"}${inner}${key === null ? "" : `${JSON.stringify(key)}: `}`);
+    }
+  }
+  return out.join("");
 }
 
 /** Replace comments and trailing commas with spaces, keeping line breaks so error positions stay true. */
