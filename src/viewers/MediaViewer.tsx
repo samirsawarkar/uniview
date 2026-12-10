@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileSource } from "../core/types";
+import { parseSubtitles } from "../core/subtitles";
 import { Loading, useLoad, useReady } from "./common";
 import type { ViewerProps } from "./types";
 import {
@@ -19,6 +20,9 @@ import {
   type StreamInfo,
   type SubtitleTrack,
 } from "./media/services";
+import { readAudioTags } from "./media/extras/audio-tags";
+import { formatSubtitleDelay, stepSubtitleDelay } from "./media/extras/subtitle-delay";
+import { nextRepeatMode, parseRepeatMode, stepIndex, type RepeatMode } from "./media/extras/playlist";
 import "./media/player.css";
 
 export function mediaErrorText(code: number): { message: string; decoderNote: boolean } {
@@ -70,6 +74,14 @@ function readBool(key: string, fallback: boolean): boolean {
   }
 }
 
+function readRaw(key: string): string | null {
+  try {
+    return localStorage.getItem(STORAGE_PREFIX + key);
+  } catch {
+    return null;
+  }
+}
+
 function readNum(key: string, fallback: number): number {
   try {
     const v = localStorage.getItem(STORAGE_PREFIX + key);
@@ -113,7 +125,19 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-type MenuPanel = "closed" | "main" | "speed" | "subtitles" | "subtitleStyle" | "audio";
+type MenuPanel = "closed" | "main" | "speed" | "subtitles" | "subtitleStyle" | "audio" | "chapters";
+
+const SUBTITLE_FILE_RE = /\.(?:srt|vtt|ass|ssa|webvtt)$/i;
+// Same ceiling as core/subtitles.ts; checked here so an oversized drop is refused before it is read.
+const MAX_SUBTITLE_BYTES = 20 * 1024 * 1024;
+
+/** The first dropped file that looks like a subtitle; anything else is left to the app's own drop handler. */
+function findSubtitleFile(files: FileList | File[] | null | undefined): File | null {
+  for (const file of Array.from(files ?? [])) {
+    if (SUBTITLE_FILE_RE.test(file.name)) return file;
+  }
+  return null;
+}
 
 export interface MediaViewerProps extends ViewerProps {
   services?: MediaServices;
@@ -153,6 +177,8 @@ export default function MediaViewer({
   const [subTracks, setSubTracks] = useState<SubtitleTrack[]>([]);
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
+  // Cues parsed from dropped/picked files have no bytes behind their id in services, so keep them here.
+  const [localCues, setLocalCues] = useState<Map<string, Cue[]>>(() => new Map());
 
   const [infoState, setInfoState] = useState<{ source: FileSource; info: MediaInfo | null } | null>(null);
   const [playlist, setPlaylist] = useState<FileSource[]>([]);
@@ -164,7 +190,12 @@ export default function MediaViewer({
   const errorInfo = errorState?.source === source ? errorState.error : null;
 
   const setStreamInfo = useCallback(
-    (s: StreamInfo | null) => setStreamState(s ? { source, stream: s } : null),
+    (s: StreamInfo | null) => {
+      // A new stream carries its own start offset, so the element clock restarts at zero.
+      // Without this the position doubles after an audio-track switch or a far seek.
+      if (s) setRawTime(0);
+      setStreamState(s ? { source, stream: s } : null);
+    },
     [source],
   );
   const setErrorInfo = useCallback(
@@ -177,6 +208,12 @@ export default function MediaViewer({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showStats, setShowStats] = useState(false);
+
+  const [subtitleDelay, setSubtitleDelay] = useState(0);
+  const [showPlaylist, setShowPlaylist] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>(() => parseRepeatMode(readRaw("repeat")));
+  const [shuffle, setShuffle] = useState(() => readBool("shuffle", false));
+  const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
 
   const [bubble, setBubble] = useState<string | null>(null);
   const [centerFlash, setCenterFlash] = useState<"▶" | "❚❚" | null>(null);
@@ -197,6 +234,7 @@ export default function MediaViewer({
   const lastTapRef = useRef<{ time: number; side: "left" | "right"; count: number } | null>(null);
   const lastPointerTypeRef = useRef<string>("mouse");
   const resumeCheckedRef = useRef(false);
+  const pendingSwitchRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
 
   const isVideo = detection.kind === "video";
   const rKey = useMemo(() => resumeKey(source), [source]);
@@ -219,6 +257,27 @@ export default function MediaViewer({
     flashTimerRef.current = window.setTimeout(() => setCenterFlash(null), 500);
   }, []);
 
+  const loadDroppedSubtitle = useCallback(async (file: File) => {
+    if (file.size > MAX_SUBTITLE_BYTES) {
+      flashBubble("This subtitle file is larger than 20 MB, the most UniView reads at once.");
+      return;
+    }
+    try {
+      const loaded = parseSubtitles(await file.arrayBuffer(), file.name);
+      const id = `dropped:${file.name}:${Date.now()}`;
+      setSubTracks((prev) => [...prev, { id, label: file.name, kind: "picked" }]);
+      setLocalCues((prev) => new Map(prev).set(id, loaded));
+      setActiveSubId(id);
+      setCues(loaded);
+      setCaptionsOn(true);
+      writeStorage("captions", "true");
+      setSubtitleDelay(0);
+      flashBubble(`Subtitle loaded: ${file.name}`);
+    } catch (err) {
+      flashBubble(err instanceof Error ? err.message : "This subtitle file could not be read.");
+    }
+  }, [flashBubble]);
+
   const resetIdleTimer = useCallback(() => {
     setControlsVisible(true);
     if (idleTimerRef.current) window.clearTimeout(idleTimerRef.current);
@@ -238,6 +297,8 @@ export default function MediaViewer({
   useEffect(() => {
     let cancelled = false;
     resumeCheckedRef.current = false;
+    // A pending audio-track switch belongs to the previous file; never carry its position over.
+    pendingSwitchRef.current = null;
     setReady(false);
     setRawTime(0);
     setRawDuration(0);
@@ -245,6 +306,9 @@ export default function MediaViewer({
     setActiveAudioTrack(undefined);
     setEnded(false);
     setUpNextCountdown(null);
+    setSubtitleDelay(0);
+    setVideoSize(null);
+    setLocalCues(new Map());
 
     services
       .info(source)
@@ -328,7 +392,6 @@ export default function MediaViewer({
         const nextStream = await services.stream(source, { start: target, audioTrack: activeAudioTrack });
         if (nextStream) {
           setStreamInfo(nextStream);
-          setRawTime(0);
           return;
         }
       }
@@ -369,8 +432,16 @@ export default function MediaViewer({
     () => playlist.findIndex((p) => (p.path ?? p.name) === (source.path ?? source.name)),
     [playlist, source],
   );
-  const nextItem = currentIndex >= 0 && currentIndex + 1 < playlist.length ? playlist[currentIndex + 1] : null;
-  const prevItem = currentIndex > 0 ? playlist[currentIndex - 1] : null;
+  const nextIndex = useMemo(
+    () => stepIndex(currentIndex, playlist.length, 1, { repeat, shuffle }),
+    [currentIndex, playlist.length, repeat, shuffle],
+  );
+  const prevIndex = useMemo(
+    () => stepIndex(currentIndex, playlist.length, -1, { repeat, shuffle }),
+    [currentIndex, playlist.length, repeat, shuffle],
+  );
+  const nextItem = nextIndex === null ? null : playlist[nextIndex] ?? null;
+  const prevItem = prevIndex === null ? null : playlist[prevIndex] ?? null;
 
   const openPlaylistItem = useCallback((item: FileSource | null) => {
     if (item) onOpen([item]);
@@ -469,6 +540,18 @@ export default function MediaViewer({
         if (targetChapter) void seekTo(targetChapter.start);
         break;
       }
+      case "subtitleDelay": {
+        const next = stepSubtitleDelay(subtitleDelay, action.delta);
+        setSubtitleDelay(next);
+        flashBubble(`Subtitle delay: ${formatSubtitleDelay(next)}`);
+        break;
+      }
+      case "toggleStats":
+        setShowStats((s) => !s);
+        break;
+      case "togglePlaylist":
+        setShowPlaylist((p) => !p);
+        break;
       case "toggleShortcuts":
         setShowShortcuts((s) => !s);
         break;
@@ -488,6 +571,7 @@ export default function MediaViewer({
     nextItem,
     prevItem,
     info,
+    subtitleDelay,
   ]);
 
   // Global keyboard shortcuts
@@ -552,6 +636,19 @@ export default function MediaViewer({
     setReady(true);
     const dur = Number.isFinite(el.duration) ? el.duration : 0;
     setRawDuration(dur);
+    if (el instanceof HTMLVideoElement && el.videoWidth > 0) {
+      setVideoSize({ width: el.videoWidth, height: el.videoHeight });
+    }
+
+    // A source swap (audio-track switch, new stream) ran the load algorithm, which paused the
+    // element. Restore the clock and playback the user already had.
+    const pending = pendingSwitchRef.current;
+    if (pending) {
+      pendingSwitchRef.current = null;
+      void seekTo(pending.time).then(() => {
+        if (pending.wasPlaying) void mediaRef.current?.play();
+      });
+    }
 
     if (!resumeCheckedRef.current) {
       resumeCheckedRef.current = true;
@@ -579,13 +676,34 @@ export default function MediaViewer({
 
   const activeCue = useMemo(() => {
     if (!captionsOn) return null;
-    return cues.find((c) => displayTime >= c.start && displayTime <= c.end) ?? null;
-  }, [captionsOn, cues, displayTime]);
+    // Delay shifts the cue timeline, not the cue data, so changing it never re-parses anything.
+    const cueTime = displayTime - subtitleDelay;
+    return cues.find((c) => cueTime >= c.start && cueTime <= c.end) ?? null;
+  }, [captionsOn, cues, displayTime, subtitleDelay]);
 
   const activeChapter = useMemo(() => {
     const chapters = info?.chapters ?? [];
     return chapters.find((c) => displayTime >= c.start && displayTime < c.end) ?? null;
   }, [info, displayTime]);
+
+  const audioTags = useMemo(() => readAudioTags(info?.stats), [info]);
+
+  const statsRows: [string, string][] = (() => {
+    const fixed: [string, string][] = [
+      ["Playback mode", streamInfo ? `${streamInfo.mode} stream` : "direct"],
+      ["Path", source.path ?? source.name],
+      ["Position", `${formatTime(displayTime)} / ${formatTime(totalDuration)}`],
+      ["Buffered", formatTime(bufferedEnd)],
+      ...(videoSize ? ([["Resolution", `${videoSize.width}×${videoSize.height}`]] as [string, string][]) : []),
+      ["Speed", `${speed}×`],
+      ["Volume", muted ? "Muted" : `${Math.round(volume * 100)}%`],
+      ["Subtitle delay", formatSubtitleDelay(subtitleDelay)],
+    ];
+    // Probe rows come last; a tag that repeats one of our labels would duplicate a React key.
+    const taken = new Set(fixed.map(([label]) => label.toLowerCase()));
+    const probed = Object.entries(info?.stats ?? {}).filter(([label]) => !taken.has(label.toLowerCase()));
+    return [...fixed, ...probed];
+  })();
 
   const needsInitialStream = Boolean(
     info?.planMode && info.planMode !== "direct" && (info.planMode === "unsupported" || services.stream),
@@ -626,6 +744,17 @@ export default function MediaViewer({
       ) : (
         <div
           className={`ytp-stage ${!controlsVisible ? "is-idle" : ""}`}
+          onDragOver={(e) => {
+            // Main-process drop handlers open files; subtitles belong to the running video instead.
+            if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+          }}
+          onDrop={(e) => {
+            const file = findSubtitleFile(e.dataTransfer?.files);
+            if (!file) return;
+            e.preventDefault();
+            e.stopPropagation();
+            void loadDroppedSubtitle(file);
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             setContextMenu({ x: e.clientX, y: e.clientY });
@@ -660,6 +789,10 @@ export default function MediaViewer({
                 setPaused(true);
                 setEnded(true);
                 services.resume.clear(rKey);
+                if (repeat === "one") {
+                  void seekTo(0).then(() => { void mediaRef.current?.play(); });
+                  return;
+                }
                 if (autoplay && nextItem) setUpNextCountdown(5);
               }}
               onError={handleError}
@@ -713,14 +846,26 @@ export default function MediaViewer({
               <div className="ytp-audio-art" aria-hidden>
                 {info?.cover ? <img src={info.cover} alt="" /> : "♪"}
               </div>
-              <div className="ytp-audio-title">{source.name}</div>
+              <div className="ytp-audio-meta">
+                <div className="ytp-audio-title">{audioTags.title ?? source.name}</div>
+                {audioTags.artist && <div className="ytp-audio-artist">{audioTags.artist}</div>}
+                {(audioTags.album ?? audioTags.year) && (
+                  <div className="ytp-audio-album muted small">
+                    {[audioTags.album, audioTags.year].filter(Boolean).join(" · ")}
+                  </div>
+                )}
+              </div>
               <audio
                 ref={(el) => { mediaRef.current = el; }}
                 src={effectiveSrc}
                 preload="metadata"
                 data-testid="audio"
                 onLoadedMetadata={handleLoadedMetadata}
-                onTimeUpdate={(e) => setRawTime(e.currentTarget.currentTime)}
+                onTimeUpdate={(e) => {
+                  const el = e.currentTarget;
+                  setRawTime(el.currentTime);
+                  if (el.buffered.length > 0) setBufferedEnd(el.buffered.end(el.buffered.length - 1));
+                }}
                 onPlay={() => { setPaused(false); setEnded(false); }}
                 onPause={() => {
                   setPaused(true);
@@ -732,6 +877,10 @@ export default function MediaViewer({
                   setPaused(true);
                   setEnded(true);
                   services.resume.clear(rKey);
+                  if (repeat === "one") {
+                    void seekTo(0).then(() => { void mediaRef.current?.play(); });
+                    return;
+                  }
                   if (autoplay && nextItem) setUpNextCountdown(5);
                 }}
                 onError={handleError}
@@ -882,6 +1031,15 @@ export default function MediaViewer({
                     ⏭
                   </button>
                 )}
+                <button
+                  type="button"
+                  className={`ytp-btn ${showPlaylist ? "is-on" : ""}`}
+                  aria-label="Playlist"
+                  aria-pressed={showPlaylist}
+                  onClick={() => setShowPlaylist((p) => !p)}
+                >
+                  ☰
+                </button>
                 <div
                   className="ytp-vol-wrap"
                   onWheel={(e) => {
@@ -966,6 +1124,16 @@ export default function MediaViewer({
                       <span>›</span>
                     </button>
                   )}
+                  {(info?.chapters.length ?? 0) > 1 && (
+                    <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("chapters")}>
+                      <span>Chapters</span>
+                      <span>›</span>
+                    </button>
+                  )}
+                  <button type="button" className="ytp-menu-item" onClick={() => setShowPlaylist((p) => !p)}>
+                    <span>Playlist</span>
+                    <span>{showPlaylist ? "On" : "Off"}</span>
+                  </button>
                   <button
                     type="button"
                     className="ytp-menu-item"
@@ -1038,7 +1206,7 @@ export default function MediaViewer({
                       type="button"
                       className="ytp-menu-item"
                       onClick={async () => {
-                        const loaded = await services.loadSubtitle(source, t.id);
+                        const loaded = localCues.get(t.id) ?? (await services.loadSubtitle(source, t.id));
                         setCues(loaded);
                         setActiveSubId(t.id);
                         setCaptionsOn(true);
@@ -1057,6 +1225,7 @@ export default function MediaViewer({
                       if (!picked) return;
                       const id = `picked-${Date.now()}`;
                       setSubTracks((prev) => [...prev, { id, label: picked.label, kind: "picked" }]);
+                      setLocalCues((prev) => new Map(prev).set(id, picked.cues));
                       setCues(picked.cues);
                       setActiveSubId(id);
                       setCaptionsOn(true);
@@ -1064,6 +1233,14 @@ export default function MediaViewer({
                     }}
                   >
                     <span>Load subtitle file…</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ytp-menu-item uv-subtitle-delay"
+                    onClick={() => setSubtitleDelay(0)}
+                  >
+                    <span>Subtitle delay (Z / X)</span>
+                    <span>{formatSubtitleDelay(subtitleDelay)}</span>
                   </button>
                 </>
               )}
@@ -1107,8 +1284,13 @@ export default function MediaViewer({
                       onClick={async () => {
                         setActiveAudioTrack(t.id);
                         if (services.stream) {
-                          const s = await services.stream(source, { start: displayTime, audioTrack: t.id });
-                          if (s) setStreamInfo(s);
+                          const at = displayTime;
+                          const wasPlaying = mediaRef.current ? !mediaRef.current.paused : !paused;
+                          const s = await services.stream(source, { start: at, audioTrack: t.id });
+                          if (s) {
+                            pendingSwitchRef.current = { time: at, wasPlaying };
+                            setStreamInfo(s);
+                          }
                         }
                         setMenuPanel("main");
                       }}
@@ -1119,7 +1301,79 @@ export default function MediaViewer({
                   ))}
                 </>
               )}
+
+              {menuPanel === "chapters" && (
+                <>
+                  <div className="ytp-menu-header">
+                    <button type="button" className="ytp-btn" onClick={() => setMenuPanel("main")}>‹</button>
+                    <span>Chapters</span>
+                  </div>
+                  {(info?.chapters ?? []).map((c) => (
+                    <button
+                      key={c.start}
+                      type="button"
+                      className="ytp-menu-item"
+                      onClick={() => {
+                        void seekTo(c.start);
+                        setMenuPanel("main");
+                      }}
+                    >
+                      <span>{c.title}</span>
+                      <span>{formatTime(c.start)}</span>
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
+          )}
+
+          {showPlaylist && (
+            <aside className="uv-playlist" aria-label="Playlist">
+              <div className="uv-playlist-head">
+                <span className="uv-playlist-title">Playlist</span>
+                <button
+                  type="button"
+                  className="uv-repeat"
+                  onClick={() => {
+                    const next = nextRepeatMode(repeat);
+                    setRepeat(next);
+                    writeStorage("repeat", next);
+                  }}
+                >
+                  Repeat: {repeat}
+                </button>
+                <button
+                  type="button"
+                  className="uv-shuffle"
+                  aria-pressed={shuffle}
+                  onClick={() => {
+                    const next = !shuffle;
+                    setShuffle(next);
+                    writeStorage("shuffle", String(next));
+                  }}
+                >
+                  Shuffle
+                </button>
+                <button type="button" className="ytp-btn" aria-label="Close playlist" onClick={() => setShowPlaylist(false)}>
+                  ×
+                </button>
+              </div>
+              <ol className="uv-playlist-list">
+                {playlist.map((item, i) => (
+                  <li key={`${item.path ?? item.name}-${i}`}>
+                    <button
+                      type="button"
+                      className={`uv-playlist-item ${i === currentIndex ? "is-current" : ""}`}
+                      aria-current={i === currentIndex ? "true" : undefined}
+                      onClick={() => openPlaylistItem(item)}
+                    >
+                      <span className="uv-playlist-index">{i + 1}</span>
+                      <span className="uv-playlist-name">{item.name}</span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </aside>
           )}
 
           {contextMenu && (
@@ -1155,14 +1409,29 @@ export default function MediaViewer({
 
           {showStats && (
             <div className="ytp-modal-backdrop" onClick={() => setShowStats(false)}>
-              <div className="ytp-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="ytp-modal uv-stats" onClick={(e) => e.stopPropagation()}>
                 <h3>Media stats</h3>
-                <p>Playback mode: {streamInfo ? streamInfo.mode : "direct"}</p>
-                <p>Path: {source.path ?? source.name}</p>
-                {Object.entries(info?.stats ?? {}).map(([k, v]) => (
-                  <p key={k}>{k}: {v}</p>
-                ))}
-                <button type="button" className="ytp-primary-btn" onClick={() => setShowStats(false)}>Close</button>
+                <dl className="uv-stats-list">
+                  {statsRows.map(([label, value]) => (
+                    <div key={label} className="uv-stats-row">
+                      <dt>{label}</dt>
+                      <dd>{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="uv-stats-actions">
+                  <button
+                    type="button"
+                    className="ytp-secondary-btn"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(statsRows.map(([k, v]) => `${k}: ${v}`).join("\n"));
+                      flashBubble("Stats copied");
+                    }}
+                  >
+                    Copy stats
+                  </button>
+                  <button type="button" className="ytp-primary-btn" onClick={() => setShowStats(false)}>Close</button>
+                </div>
               </div>
             </div>
           )}
@@ -1171,7 +1440,7 @@ export default function MediaViewer({
             <div className="ytp-modal-backdrop" onClick={() => setShowShortcuts(false)}>
               <div className="ytp-modal" onClick={(e) => e.stopPropagation()}>
                 <h3>Keyboard shortcuts</h3>
-                <p>Space / K: Play / Pause · J / L: ±10s · ← / →: ±5s · ↑ / ↓: Volume · M: Mute · F: Fullscreen · C: Captions · 0–9: Seek % · &lt; / &gt;: Speed · ? : Close</p>
+                <p>Space / K: Play / Pause · J / L: ±10s · ← / →: ±5s · ↑ / ↓: Volume · M: Mute · F: Fullscreen · C: Captions · Z / X: Subtitle delay · P: Playlist · I: Stats · 0–9: Seek % · &lt; / &gt;: Speed · ? : Close</p>
                 <button type="button" className="ytp-primary-btn" onClick={() => setShowShortcuts(false)}>Close</button>
               </div>
             </div>

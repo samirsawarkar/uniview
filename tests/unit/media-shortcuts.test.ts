@@ -113,6 +113,21 @@ describe("media shortcuts keyToAction", () => {
     });
   });
 
+  it("maps z and x to subtitle delay steps of 100 ms", () => {
+    expect(keyToAction(ev("z"), playing)).toEqual({ type: "subtitleDelay", delta: -0.1 });
+    expect(keyToAction(ev("x"), playing)).toEqual({ type: "subtitleDelay", delta: 0.1 });
+    expect(keyToAction(ev("Z", { shiftKey: true }), playing)).toEqual({ type: "subtitleDelay", delta: -0.1 });
+  });
+
+  it("maps i and Ctrl+J to the live stats overlay", () => {
+    expect(keyToAction(ev("i"), playing)).toEqual({ type: "toggleStats" });
+    expect(keyToAction(ev("j", { ctrlKey: true }), playing)).toEqual({ type: "toggleStats" });
+  });
+
+  it("maps p to the folder playlist panel", () => {
+    expect(keyToAction(ev("p"), playing)).toEqual({ type: "togglePlaylist" });
+  });
+
   it("ignores other Ctrl/Meta/Alt modified keys", () => {
     expect(keyToAction(ev("k", { ctrlKey: true }), playing)).toBeNull();
     expect(keyToAction(ev("f", { metaKey: true }), playing)).toBeNull();
