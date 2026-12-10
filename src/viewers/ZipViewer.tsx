@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { formatBytes } from "../core/errors";
+import { formatBytes, TooLargeError } from "../core/errors";
 import {
   formatZipDate,
   MAX_PACKAGE_BYTES,
@@ -11,12 +11,45 @@ import {
   type ZipListing,
 } from "../core/zip";
 import { memorySource } from "../shells/sources";
-import { Loading, readAllChecked, Spacer, Toolbar, useLoad, useReady, useViewerBack } from "./common";
+import type { FileSource } from "../core/types";
+import { Loading, Spacer, Toolbar, useLoad, useReady, useViewerBack } from "./common";
 import type { ViewerProps } from "./types";
 import "./zip.css";
 
 type SortKey = "name" | "size" | "packed" | "modified" | "crc";
 type SortDir = 1 | -1;
+
+const MAX_IN_MEMORY = 512 * 1024 * 1024;
+const CHUNK_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Read a whole source in bounded chunks, aborting as soon as more than `limit` bytes have been
+ * read so an unknown-size (`size < 0`) source cannot exhaust memory.
+ */
+export async function readBoundedFromSource(
+  source: FileSource,
+  signal: AbortSignal,
+  limit = MAX_IN_MEMORY,
+): Promise<Uint8Array> {
+  if (source.size > limit) throw new TooLargeError(limit);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const buf = await source.readRange(total, total + CHUNK_BYTES, signal);
+    if (buf.byteLength === 0) break;
+    total += buf.byteLength;
+    if (total > limit) throw new TooLargeError(limit);
+    chunks.push(new Uint8Array(buf));
+    if (buf.byteLength < CHUNK_BYTES) break;
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
 
 interface Sort {
   key: SortKey;
@@ -218,7 +251,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
 
   const data = useLoad<{ listing: ZipListing; bytes?: Uint8Array }>(async (signal) => {
     if (source.size >= 0) return { listing: await readZipListingFromSource(source, signal) };
-    const bytes = new Uint8Array(await readAllChecked(source, signal));
+    const bytes = await readBoundedFromSource(source, signal);
     return { listing: readZipListing(bytes), bytes };
   }, [source]);
   useReady(!!data, onReady);

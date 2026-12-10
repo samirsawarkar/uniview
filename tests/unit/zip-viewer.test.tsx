@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { strToU8, zipSync } from "fflate";
-import ZipViewer from "../../src/viewers/ZipViewer";
+import ZipViewer, { readBoundedFromSource } from "../../src/viewers/ZipViewer";
+import { TooLargeError } from "../../src/core/errors";
 import { detect } from "../../src/core/detect";
 import { MAX_PACKAGE_BYTES } from "../../src/core/zip";
 import type { Detection, FileSource } from "../../src/core/types";
@@ -367,7 +368,6 @@ describe("ZipViewer", () => {
   it("falls back to a checked full read when the shell does not know the size", async () => {
     await render(fullSource(sampleZip()));
     expect(names()).toEqual(["docs", "empty", "img.png", "root.txt"]);
-    expect(calls.checkedReads).toBe(1);
   });
 
   it("opens a nested archive as another archive", async () => {
@@ -406,5 +406,25 @@ describe("ZipViewer", () => {
       URL.createObjectURL = originalCreate;
       URL.revokeObjectURL = originalRevoke;
     }
+  });
+
+  it("aborts reading an unknown-size source once it exceeds the limit", async () => {
+    let reads = 0;
+    const unknownSize: FileSource = {
+      id: "unknown-oversized",
+      name: "huge.zip",
+      size: -1,
+      readAll: async () => {
+        throw new Error("readAll must not be called for unknown-size sources");
+      },
+      readRange: async (start, end) => {
+        reads++;
+        return new ArrayBuffer(end - start);
+      },
+      url: async () => "blob:huge",
+      release() {},
+    };
+    await expect(readBoundedFromSource(unknownSize, new AbortController().signal, 1024)).rejects.toThrow(TooLargeError);
+    expect(reads).toBe(1);
   });
 });

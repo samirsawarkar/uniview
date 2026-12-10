@@ -2,7 +2,7 @@ import { Component, Suspense, useEffect, useState, type ReactNode } from "react"
 import { DETECT_HEAD_BYTES, classifyZipEntries, detect, extOf } from "../core/detect";
 import { describeError, isAbort, ViewerError } from "../core/errors";
 import type { Detection, FileSource, FormatKind } from "../core/types";
-import { readZipListingFromSource } from "../core/zip";
+import { readZipEntryNamesFromSource } from "../core/zip";
 import { HexViewer, TextViewer, VIEWERS } from "../viewers/registry";
 import { Loading } from "../viewers/common";
 
@@ -37,8 +37,8 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
         if (d.kind === "zip" && source.size > 0 && source.size < 512 * 1024 * 1024) {
           let kind: FormatKind | null = null;
           try {
-            const listing = await readZipListingFromSource(source, ctrl.signal);
-            kind = classifyZipEntries(listing.entries.map((e) => e.name), head);
+            const names = await readZipEntryNamesFromSource(source, ctrl.signal);
+            kind = classifyZipEntries(names, head);
           } catch {
             /* damaged archive: the ZIP viewer reports it and offers text/hex */
           }

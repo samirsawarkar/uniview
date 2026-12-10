@@ -119,12 +119,12 @@ function zip64Values(v: DataView, at: number): { count: number; cdSize: number; 
  * Parse central-directory records. Each name appears once (the first entry wins), so duplicate
  * entries cannot be used to inflate the same budget twice. Stops at MAX_ZIP_ENTRIES.
  */
-function parseCentralDirectory(cd: Uint8Array, count: number): ZipEntry[] {
+function parseCentralDirectory(cd: Uint8Array, count: number, maxEntries = MAX_ZIP_ENTRIES): ZipEntry[] {
   const v = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
   const out: ZipEntry[] = [];
   const seen = new Set<string>();
   let p = 0;
-  const limit = Math.min(count, MAX_ZIP_ENTRIES);
+  const limit = Math.min(count, maxEntries);
   for (let n = 0; n < limit; n++) {
     if (p + 46 > cd.length || v.getUint32(p, true) !== 0x02014b50) throw new CorruptFileError("This archive's file list is damaged.");
     const flags = v.getUint16(p + 8, true);
@@ -164,16 +164,16 @@ function parseCentralDirectory(cd: Uint8Array, count: number): ZipEntry[] {
 }
 
 /** Parse an in-memory archive's central directory, never inflating anything. */
-function listingOf(b: Uint8Array): ZipListing {
+function listingOf(b: Uint8Array, maxEntries = MAX_ZIP_ENTRIES): ZipListing {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const info = locateEocd(b);
   let { count, cdSize, cdOffset } = info;
   if (info.zip64 !== null) ({ count, cdSize, cdOffset } = zip64Values(v, info.zip64));
   if (cdOffset + cdSize > b.length) throw new CorruptFileError("This archive is truncated: its file list lies past the end of the file.");
   return {
-    entries: parseCentralDirectory(b.subarray(cdOffset, cdOffset + cdSize), count),
+    entries: parseCentralDirectory(b.subarray(cdOffset, cdOffset + cdSize), count, maxEntries),
     comment: info.comment,
-    ...(count > MAX_ZIP_ENTRIES ? { totalEntries: count } : {}),
+    ...(count > maxEntries ? { totalEntries: count } : {}),
   };
 }
 
@@ -193,11 +193,10 @@ export interface ZipRangeSource {
   readRange(start: number, end: number, signal?: AbortSignal): Promise<ArrayBuffer>;
 }
 
-/**
- * Read only the end of a file and its central directory, so a 5 GB archive lists instantly.
- * `source.size` must be known; callers fall back to `readZipListing` when the shell cannot tell.
- */
-export async function readZipListingFromSource(source: ZipRangeSource, signal?: AbortSignal): Promise<ZipListing> {
+async function readCentralDirectoryFromSource(
+  source: ZipRangeSource,
+  signal?: AbortSignal,
+): Promise<{ cd: Uint8Array; count: number; comment: string }> {
   if (!(source.size >= 22)) throw new CorruptFileError("This archive could not be read: no end-of-central-directory record.");
   const tailStart = Math.max(0, source.size - (22 + 65535));
   const tail = new Uint8Array(await source.readRange(tailStart, source.size, signal));
@@ -219,11 +218,42 @@ export async function readZipListingFromSource(source: ZipRangeSource, signal?: 
     cdOffset >= tailStart
       ? tail.subarray(cdOffset - tailStart, cdOffset - tailStart + cdSize)
       : new Uint8Array(await source.readRange(cdOffset, cdOffset + cdSize, signal));
+  return { cd, count, comment: info.comment };
+}
+
+/**
+ * Read only the end of a file and its central directory, so a 5 GB archive lists instantly.
+ * `source.size` must be known; callers fall back to `readZipListing` when the shell cannot tell.
+ */
+export async function readZipListingFromSource(source: ZipRangeSource, signal?: AbortSignal): Promise<ZipListing> {
+  const { cd, count, comment } = await readCentralDirectoryFromSource(source, signal);
   return {
     entries: parseCentralDirectory(cd, count),
-    comment: info.comment,
+    comment,
     ...(count > MAX_ZIP_ENTRIES ? { totalEntries: count } : {}),
   };
+}
+
+/**
+ * Read every entry name from the central directory (bounded by `MAX_CD_BYTES`, no `MAX_ZIP_ENTRIES` cap
+ * and no inflation), so container classification sees markers even in huge archives.
+ */
+export async function readZipEntryNamesFromSource(source: ZipRangeSource, signal?: AbortSignal): Promise<string[]> {
+  const { cd, count } = await readCentralDirectoryFromSource(source, signal);
+  const v = new DataView(cd.buffer, cd.byteOffset, cd.byteLength);
+  const names: string[] = [];
+  let p = 0;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > cd.length || v.getUint32(p, true) !== 0x02014b50) throw new CorruptFileError("This archive's file list is damaged.");
+    const flags = v.getUint16(p + 8, true);
+    const nameLen = v.getUint16(p + 28, true);
+    const extraLen = v.getUint16(p + 30, true);
+    const commentLen = v.getUint16(p + 32, true);
+    if (p + 46 + nameLen + extraLen > cd.length) throw new CorruptFileError("This archive's file list is damaged.");
+    names.push((flags & 0x800 ? utf8 : cp437).decode(cd.subarray(p + 46, p + 46 + nameLen)));
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return names;
 }
 
 /** The compressed bytes of an entry, located through its local header. */
@@ -349,7 +379,7 @@ export async function readZipEntriesFromSource(
 export function assertZipWithinBudget(data: ArrayBuffer | Uint8Array, budget = MAX_PACKAGE_BYTES): number {
   const b = asBytes(data);
   let used = 0;
-  for (const e of listingOf(b).entries) used += inflateEntry(b, e, Math.min(MAX_ENTRY_BYTES, budget - used), false).length;
+  for (const e of listingOf(b, Infinity).entries) used += inflateEntry(b, e, Math.min(MAX_ENTRY_BYTES, budget - used), false).length;
   return used;
 }
 
