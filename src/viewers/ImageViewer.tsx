@@ -1,49 +1,261 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CorruptFileError } from "../core/errors";
+import type { FileSource } from "../core/types";
 import { Loading, Spacer, Toolbar, useLoad, useReady } from "./common";
-import { useZoomGestures } from "./zoom-gestures";
+import { formatBytes, parseExif, type ExifSummary } from "./image/exif";
+import "./image/image.css";
 import type { ViewerProps } from "./types";
+import { useZoomGestures } from "./zoom-gestures";
 
-export default function ImageViewer({ source, detection, onReady, active = true }: ViewerProps) {
-  const url = useLoad(() => source.url(), [source]);
+export interface ImageViewerProps extends ViewerProps {
+  getSiblings?: (source: FileSource) => Promise<FileSource[]>;
+}
+
+const isInputFocused = () => {
+  const el = document.activeElement;
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
+};
+
+export default function ImageViewer({ source, detection, onReady, active = true, onFallback, getSiblings }: ImageViewerProps) {
+  const [currentSource, setCurrentSource] = useState<FileSource>(source);
+  const [siblings, setSiblings] = useState<FileSource[]>([]);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (error) throw new CorruptFileError(error);
+  const [fallbackUrl, setFallbackUrl] = useState<string | null>(null);
+  const [showInfo, setShowInfo] = useState(false);
+  const [exif, setExif] = useState<ExifSummary>({});
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    setCurrentSource(source);
+    setNatural(null);
+    setError(null);
+    setFallbackUrl(null);
+    setPaused(false);
+  }, [source]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loader = getSiblings
+      ? (s: FileSource) => getSiblings(s)
+      : (window as unknown as { uniview?: { siblings?: (s: FileSource, f: string) => Promise<FileSource[]> } }).uniview?.siblings;
+    if (!loader) {
+      setSiblings([]);
+      return;
+    }
+    Promise.resolve(loader(source, "image"))
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) setSiblings(list);
+      })
+      .catch(() => {
+        if (!cancelled) setSiblings([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, getSiblings]);
+
+  const siblingIndex = siblings.findIndex((s) => s.name === currentSource.name && s.size === currentSource.size);
+
+  // Preload neighbouring images.
+  useEffect(() => {
+    if (siblingIndex < 0) return;
+    for (const idx of [siblingIndex - 1, siblingIndex + 1]) {
+      const nb = siblings[idx];
+      if (!nb) continue;
+      nb.url().then((u) => {
+        const img = new Image();
+        img.src = u;
+      }).catch(() => {});
+    }
+  }, [siblings, siblingIndex]);
+
+  const goSibling = useCallback((nextIdx: number) => {
+    if (siblings.length === 0) return;
+    const clamped = Math.max(0, Math.min(siblings.length - 1, nextIdx));
+    const target = siblings[clamped];
+    if (target && target !== currentSource) {
+      setCurrentSource(target);
+      setNatural(null);
+      setError(null);
+      setFallbackUrl(null);
+    }
+  }, [siblings, currentSource]);
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputFocused() || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "i" || e.key === "I") {
+        setShowInfo((v) => !v);
+        return;
+      }
+      if (siblings.length <= 1 || siblingIndex < 0) return;
+      if (e.key === "ArrowRight" || e.key === " ") {
+        e.preventDefault();
+        goSibling(siblingIndex + 1);
+      } else if (e.key === "ArrowLeft" || e.key === "Backspace") {
+        e.preventDefault();
+        goSibling(siblingIndex - 1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        goSibling(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        goSibling(siblings.length - 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, siblings.length, siblingIndex, goSibling]);
+
+  useEffect(() => {
+    if (!showInfo || !currentSource.readAll) return;
+    let cancelled = false;
+    currentSource.readAll().then((buf) => {
+      if (!cancelled) setExif(parseExif(buf));
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showInfo, currentSource]);
+
+  const url = useLoad(() => currentSource.url(), [currentSource]);
+
+  const isUnsupported = /not supported/i.test(detection.label);
+  if (isUnsupported) {
+    return (
+      <div className="image-unsupported-card">
+        <h3>{detection.label}</h3>
+        <p>{currentSource.name} ({formatBytes(currentSource.size)}) cannot be rendered directly by this viewer.</p>
+        {onFallback && (
+          <div className="image-unsupported-actions">
+            <button onClick={() => onFallback("binary")}>View as hex</button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (error) {
+    if (onFallback) {
+      return (
+        <div className="image-unsupported-card">
+          <h3>Could not decode image</h3>
+          <p>{error}</p>
+          <div className="image-unsupported-actions">
+            <button onClick={() => onFallback("binary")}>View as hex</button>
+          </div>
+        </div>
+      );
+    }
+    throw new CorruptFileError(error);
+  }
+
   if (!url) return <Loading />;
+
+  const handleImgError = async () => {
+    if (typeof createImageBitmap === "function" && currentSource.readAll && !fallbackUrl) {
+      try {
+        const buf = await currentSource.readAll();
+        const blob = new Blob([buf], { type: "image/jpeg" });
+        const bmp = await createImageBitmap(blob, { resizeWidth: 4096, resizeQuality: "medium" });
+        const canvas = document.createElement("canvas");
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0);
+          bmp.close();
+          setFallbackUrl(canvas.toDataURL("image/png"));
+          return;
+        }
+        bmp.close();
+      } catch {
+        // Fall through to error state.
+      }
+    }
+    setError("This image could not be decoded. It may be damaged or use an unsupported encoding.");
+  };
+
+  const isAnimated = detection.ext === "gif" || detection.ext === "webp" || detection.ext === "apng";
+  const displayUrl = fallbackUrl ?? url;
+
+  const extraToolbar = (
+    <>
+      {siblings.length > 1 && (
+        <>
+          <button onClick={() => goSibling(siblingIndex - 1)} disabled={siblingIndex <= 0} aria-label="Previous image" title="Previous (←)">‹</button>
+          <span className="muted small">{siblingIndex + 1}/{siblings.length}</span>
+          <button onClick={() => goSibling(siblingIndex + 1)} disabled={siblingIndex >= siblings.length - 1} aria-label="Next image" title="Next (→)">›</button>
+        </>
+      )}
+      {isAnimated && (
+        <button onClick={() => setPaused((p) => !p)} aria-label={paused ? "Play animation" : "Pause animation"}>
+          {paused ? "▶" : "⏸"}
+        </button>
+      )}
+      <button onClick={() => setShowInfo((v) => !v)} className={showInfo ? "active" : ""} aria-label="Image info" title="Info (I)">ℹ</button>
+    </>
+  );
+
+  const infoPanel = showInfo ? (
+    <aside className="image-info-panel" aria-label="Image information">
+      <h3>Image info</h3>
+      <div className="image-info-row"><span className="image-info-label">Name</span><span className="image-info-value">{currentSource.name}</span></div>
+      <div className="image-info-row"><span className="image-info-label">Format</span><span className="image-info-value">{detection.label}</span></div>
+      {natural && <div className="image-info-row"><span className="image-info-label">Dimensions</span><span className="image-info-value">{natural.w} × {natural.h}</span></div>}
+      <div className="image-info-row"><span className="image-info-label">Size</span><span className="image-info-value">{formatBytes(currentSource.size)}</span></div>
+      {exif.camera && <div className="image-info-row"><span className="image-info-label">Camera</span><span className="image-info-value">{exif.camera}</span></div>}
+      {exif.dateTaken && <div className="image-info-row"><span className="image-info-label">Date taken</span><span className="image-info-value">{exif.dateTaken}</span></div>}
+      {exif.gps && <div className="image-info-row"><span className="image-info-label">GPS</span><span className="image-info-value">{exif.gps}</span></div>}
+    </aside>
+  ) : null;
+
   return (
     <ZoomStage
       label={detection.label}
       natural={natural}
       onReady={onReady}
       active={active}
+      extraToolbar={extraToolbar}
+      sidePanel={infoPanel}
       render={(style) => (
         <img
-          src={url}
-          alt={source.name}
+          src={displayUrl}
+          alt={currentSource.name}
           style={style}
           draggable={false}
           onLoad={(e) => setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 })}
-          onError={() => setError("This image could not be decoded. It may be damaged or use an unsupported encoding.")}
+          onError={handleImgError}
         />
       )}
     />
   );
 }
 
-/** Fit, zoom, pan and rotate any image-like content. */
-export function ZoomStage({ label, natural, onReady, render, active = true }: {
+/** Fit, zoom, pan, rotate, flip and fullscreen any image-like content. */
+export function ZoomStage({ label, natural, onReady, render, active = true, extraToolbar, sidePanel }: {
   label: string;
   natural: { w: number; h: number } | null;
   onReady: () => void;
   render: (style: React.CSSProperties) => React.ReactNode;
   active?: boolean;
+  extraToolbar?: React.ReactNode;
+  sidePanel?: React.ReactNode;
 }) {
-  const [zoom, setZoom] = useState<"fit" | number>("fit");
+  const [zoom, setZoom] = useState<"fit" | "fit-width" | "fit-height" | number>("fit");
   const [rotation, setRotation] = useState(0);
+  const [flipX, setFlipX] = useState(false);
+  const [flipY, setFlipY] = useState(false);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [isPanning, setIsPanning] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hideChrome, setHideChrome] = useState(false);
   const panStart = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
   const stage = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const hideTimer = useRef<number | null>(null);
   useReady(!!natural, onReady);
 
   useEffect(() => {
@@ -54,11 +266,48 @@ export function ZoomStage({ label, natural, onReady, render, active = true }: {
     return () => ro.disconnect();
   }, []);
 
+  useEffect(() => {
+    const onFsChange = () => {
+      const fs = document.fullscreenElement === rootRef.current;
+      setIsFullscreen(fs);
+      if (!fs) setHideChrome(false);
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      el.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const resetTimer = () => {
+      setHideChrome(false);
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+      hideTimer.current = window.setTimeout(() => setHideChrome(true), 2000);
+    };
+    resetTimer();
+    window.addEventListener("mousemove", resetTimer);
+    return () => {
+      window.removeEventListener("mousemove", resetTimer);
+      if (hideTimer.current !== null) window.clearTimeout(hideTimer.current);
+    };
+  }, [isFullscreen]);
+
   const rotated = rotation % 180 !== 0;
   const nw = natural ? (rotated ? natural.h : natural.w) : 0;
   const nh = natural ? (rotated ? natural.w : natural.h) : 0;
   const fit = natural && box.w ? Math.min(1, (box.w - 24) / nw, (box.h - 24) / nh) : 1;
-  const scale = zoom === "fit" ? fit : zoom;
+  const fitWidth = natural && box.w ? Math.max(0.05, (box.w - 24) / nw) : 1;
+  const fitHeight = natural && box.h ? Math.max(0.05, (box.h - 24) / nh) : 1;
+  const scale = zoom === "fit" ? fit : zoom === "fit-width" ? fitWidth : zoom === "fit-height" ? fitHeight : zoom;
 
   useZoomGestures(stage, {
     zoom: scale,
@@ -69,6 +318,30 @@ export function ZoomStage({ label, natural, onReady, render, active = true }: {
     onResetToFit: () => setZoom("fit"),
     enabled: active,
   });
+
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputFocused()) return;
+      if (e.key === "F11" || (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "f" || e.key === "F"))) {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === "Escape" && isFullscreen) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "r" || e.key === "R")) {
+        e.preventDefault();
+        setRotation((r) => (e.shiftKey ? (r + 270) % 360 : (r + 90) % 360));
+      } else if (e.key === "0" || (e.key === "0" && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        setZoom("fit");
+      } else if (e.key === "1" || (e.key === "1" && (e.ctrlKey || e.metaKey))) {
+        e.preventDefault();
+        setZoom(1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, isFullscreen, toggleFullscreen]);
 
   const isLarger = !!natural && (nw * scale > box.w || nh * scale > box.h);
 
@@ -106,17 +379,27 @@ export function ZoomStage({ label, natural, onReady, render, active = true }: {
 
   const w = natural ? natural.w * scale : undefined;
   const h = natural ? natural.h * scale : undefined;
+  const transform = `rotate(${rotation}deg) scaleX(${flipX ? -1 : 1}) scaleY(${flipY ? -1 : 1})`;
+
   return (
-    <div className="viewer image-viewer">
+    <div ref={rootRef} className={`viewer image-viewer${isFullscreen ? " is-fullscreen" : ""}${hideChrome ? " hide-chrome" : ""}`}>
       <Toolbar>
         <button onClick={() => setZoom(Math.max(0.05, scale / 1.25))} aria-label="Zoom out">−</button>
-        <button onClick={() => setZoom("fit")} className={zoom === "fit" ? "active" : ""} title="Fit to window">{Math.round(scale * 100)}%</button>
+        <button onClick={() => setZoom("fit")} className={zoom === "fit" ? "active" : ""} title="Fit to window (0)">{Math.round(scale * 100)}%</button>
         <button onClick={() => setZoom(Math.min(16, scale * 1.25))} aria-label="Zoom in">+</button>
-        <button onClick={() => setZoom(1)} title="Actual size">1:1</button>
-        <button onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate 90°">⟳</button>
+        <button onClick={() => setZoom(1)} className={zoom === 1 ? "active" : ""} title="Actual size (1)">1:1</button>
+        <button onClick={() => setZoom("fit-width")} className={zoom === "fit-width" ? "active" : ""} title="Fit width">↔</button>
+        <button onClick={() => setZoom("fit-height")} className={zoom === "fit-height" ? "active" : ""} title="Fit height">↕</button>
+        <button onClick={() => setRotation((r) => (r + 270) % 360)} aria-label="Rotate left" title="Rotate left (Shift+R)">⟲</button>
+        <button onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate right (R)">⟳</button>
+        <button onClick={() => setFlipX((v) => !v)} className={flipX ? "active" : ""} aria-label="Flip horizontal" title="Flip horizontal">⇄</button>
+        <button onClick={() => setFlipY((v) => !v)} className={flipY ? "active" : ""} aria-label="Flip vertical" title="Flip vertical">⇅</button>
+        <button onClick={toggleFullscreen} className={isFullscreen ? "active" : ""} aria-label="Fullscreen" title="Fullscreen (F11)">⛶</button>
+        {extraToolbar}
         <Spacer />
         <span className="muted small">{label}{natural ? ` · ${natural.w} × ${natural.h}` : ""}</span>
       </Toolbar>
+      {sidePanel}
       <div
         className="scroll stage checker"
         ref={stage}
@@ -128,7 +411,7 @@ export function ZoomStage({ label, natural, onReady, render, active = true }: {
         }}
       >
         <div className="stage-inner" style={{ width: rotated ? h : w, height: rotated ? w : h }}>
-          {render({ width: w, height: h, transform: `rotate(${rotation}deg)`, maxWidth: "none" })}
+          {render({ width: w, height: h, transform, maxWidth: "none" })}
         </div>
       </div>
     </div>
