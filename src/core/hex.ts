@@ -310,10 +310,13 @@ export function rowScrollTop({
   maxContentPx = MAX_CONTENT_PX,
 }: Omit<RowWindowInput, "scrollTop" | "overscan"> & { rowIndex: number }): number {
   if (totalRows <= 0) return 0;
+  const scaledRow = Math.max(1, rowHeight * zoom);
   const { spacerPx, scaled } = spatial(totalRows, rowHeight, maxContentPx);
-  const raw = scaled
-    ? (rowIndex / totalRows) * spacerPx * zoom
-    : rowIndex * rowHeight * zoom;
   const maxScroll = Math.max(0, spacerPx * zoom - viewHeight);
-  return Math.max(0, Math.min(raw - viewHeight / 2, maxScroll));
+  if (!scaled) return Math.max(0, Math.min(rowIndex * scaledRow - viewHeight / 2, maxScroll));
+  // rowWindow maps the scroll fraction onto (totalRows - viewRows); invert that so the row is centred.
+  const viewRows = Math.max(1, Math.ceil(viewHeight / scaledRow));
+  if (totalRows <= viewRows) return 0;
+  const fraction = (rowIndex - Math.floor(viewRows / 2)) / (totalRows - viewRows);
+  return Math.max(0, Math.min(fraction * maxScroll, maxScroll));
 }

@@ -269,6 +269,90 @@ describe("HexViewer", () => {
     expect(panel).toContain("513"); // bytes 01 02
   });
 
+  it("reads only the pages of the current window, not the span between zoom levels", async () => {
+    const { source, calls } = makeHugeSource();
+    await render(source);
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+
+    calls.length = 0;
+    await act(async () => {
+      scroller.scrollTop = (MAX_CONTENT_PX - 600) * 0.75;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await flush();
+    expect(calls.length).toBeLessThan(10);
+    expect(qa(".hex-byte").filter((cell) => cell.textContent === "??")).toHaveLength(0);
+
+    calls.length = 0;
+    await goTo("0xF0000000");
+    await flush();
+    expect(calls.length).toBeLessThan(10);
+    expect(qa(".hex-byte").filter((cell) => cell.textContent === "??")).toHaveLength(0);
+  });
+
+  it("does not read a 4.5 MB file end to end for a deep scroll", async () => {
+    const size = 4.5 * 1024 * 1024;
+    const calls: Array<{ start: number; end: number }> = [];
+    const source: FileSource = {
+      id: "hex-4mb",
+      name: "small.bin",
+      size,
+      readAll: async () => new ArrayBuffer(0),
+      readRange: async (start, end) => {
+        calls.push({ start, end });
+        return new ArrayBuffer(end - start);
+      },
+      url: async () => "blob:hex-4mb",
+      release: () => {},
+    };
+    await render(source);
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+
+    calls.length = 0;
+    await act(async () => {
+      const maxScroll = Math.ceil(size / 16) * 20 - 600;
+      scroller.scrollTop = maxScroll * 0.9;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await flush();
+    expect(calls.length).toBeLessThan(10);
+    expect(calls.reduce((sum, { start, end }) => sum + end - start, 0)).toBeLessThan(size / 2);
+  });
+
+  it("keeps the view put when the caret moves deep inside a 4 GB file", async () => {
+    const { source } = makeHugeSource();
+    await render(source);
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+    await goTo("0xF0000000");
+    await flush();
+    // The jump lands on the requested row, not a proportional approximation of it.
+    expect(qa(".hex-byte.is-caret")).toHaveLength(1);
+
+    await click(qa(".hex-row")[0]!.querySelector(".hex-byte"));
+    expect(qa(".hex-byte.is-caret")).toHaveLength(1);
+
+    // scrollToRow is the only writer of scrollTop; the deep scroll above is already done.
+    let writes = 0;
+    let current = scroller.scrollTop;
+    Object.defineProperty(scroller, "scrollTop", {
+      configurable: true,
+      get: () => current,
+      set: (next: number) => {
+        writes += 1;
+        current = next;
+      },
+    });
+
+    await key(window, { key: "ArrowDown" });
+    await key(window, { key: "ArrowDown" });
+    expect(writes).toBe(0);
+    expect(qa(".hex-byte.is-caret")).toHaveLength(1);
+
+    await key(window, { key: "PageDown" });
+    expect(writes).toBe(0);
+    expect(qa(".hex-byte.is-caret")).toHaveLength(1);
+  });
+
   it("reads the pages around the displayed rows of a 4 GB file, by scroll and by go-to", async () => {
     const { source, calls } = makeHugeSource();
     await render(source);
@@ -287,6 +371,17 @@ describe("HexViewer", () => {
     expect(calls.some(({ start }) => Math.abs(start - 0xf0000000) < 1024 * 1024)).toBe(true);
     expect(qa(".hex-row").length).toBeGreaterThan(0);
     expect(qa(".hex-byte").filter((cell) => cell.textContent === "??")).toHaveLength(0);
+  });
+
+  it("shows the needle limit the search reports", async () => {
+    await render(makeSource(makeBytes(64)));
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    await setValue(input, "aa".repeat(1025));
+    await key(input!, { key: "Enter" });
+    expect(qa(".warn.small").map((node) => node.textContent).join(" ")).toContain(
+      "Search needle is 2050 bytes; the limit is 1024 bytes",
+    );
   });
 
   it("stops reading when the viewer unmounts in the middle of a search", async () => {

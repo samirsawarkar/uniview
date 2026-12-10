@@ -10,11 +10,9 @@ import { describeError, formatBytes } from "../core/errors";
 import {
   BYTES_PER_ROW_OPTIONS,
   HEX_ROW_HEIGHT,
-  MAX_NEEDLE_BYTES,
   asciiChar,
   formatSelection,
   hexPair,
-  needleTooLongMessage,
   parseHexNeedle,
   parseOffset,
   rowScrollTop,
@@ -39,9 +37,6 @@ const INSPECT_BYTES = 8;
 /** Cap on one copy, so Ctrl+A on a 4 GB file does not try to build a 4 GB string. */
 const MAX_COPY_BYTES = 64 * 1024;
 const COPY_FORMATS: SelectionFormat[] = ["hex", "spaced", "ascii", "c", "base64"];
-/** Narrowest and widest zoom the viewer allows; the fetched page range has to cover the window at both. */
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3;
 const DEFAULT_VIEW_HEIGHT = 600;
 
 interface SearchState {
@@ -108,6 +103,8 @@ export default function HexViewer({ source, detection, onReady, active = true }:
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [copyFormat, setCopyFormat] = useState<SelectionFormat>("hex");
   const [copyNote, setCopyNote] = useState("");
+  // Bumped when the zoom changes, so the page window is computed again for the new zoom.
+  const [, setZoomTick] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const dumpRef = useRef<HTMLDivElement>(null);
@@ -121,15 +118,21 @@ export default function HexViewer({ source, detection, onReady, active = true }:
   const viewH = viewHeight || DEFAULT_VIEW_HEIGHT;
   const rowCount = perRow > 0 ? Math.ceil(source.size / perRow) : 0;
 
-  // Pages to have ready cover the window at both extremes of the zoom range, so zooming never has to refetch.
-  // rowWindow maps scrollTop proportionally once the file outgrows the 6 M px scrollbar, so raw scrollTop is wrong there.
-  const fetchAtMaxZoom = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: MAX_ZOOM, overscan: 0 });
-  const fetchAtMinZoom = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: MIN_ZOOM, overscan: 0 });
-  const fetchFirstRow = Math.max(0, Math.min(fetchAtMaxZoom.firstRow, fetchAtMinZoom.firstRow) - 2);
-  const fetchLastRow = Math.max(fetchAtMaxZoom.firstRow + fetchAtMaxZoom.count, fetchAtMinZoom.firstRow + fetchAtMinZoom.count) + 4;
-  const firstPage = Math.floor((fetchFirstRow * perRow) / HEX_PAGE);
-  const lastPage = Math.max(firstPage, Math.floor((fetchLastRow * perRow) / HEX_PAGE));
-  const pages = useHexPages(source, firstPage, lastPage);
+  // Only the rows on screen now: rowWindow maps scrollTop proportionally once the file outgrows the
+  // 6 M px scrollbar, and one window at the current zoom is all the fetcher should read.
+  const fetchWin = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: zoomRef.current });
+  const visibleWin = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: zoomRef.current, overscan: 0 });
+  const pageCount = Math.max(1, Math.ceil(source.size / HEX_PAGE));
+  const pageOf = (row: number) => Math.max(0, Math.min(pageCount - 1, Math.floor((row * perRow) / HEX_PAGE)));
+  const firstPage = pageOf(fetchWin.firstRow);
+  const lastPage = Math.max(firstPage, pageOf(fetchWin.firstRow + fetchWin.count - 1));
+  const pages = useHexPages(
+    source,
+    firstPage,
+    lastPage,
+    pageOf(visibleWin.firstRow),
+    pageOf(visibleWin.firstRow + visibleWin.count - 1),
+  );
 
   useEffect(() => {
     setViewHeight(scrollRef.current?.clientHeight ?? 0);
@@ -203,10 +206,6 @@ export default function HexViewer({ source, detection, onReady, active = true }:
     const parsed = needleFor(query, mode);
     if (!parsed || parsed.needle.length === 0) {
       setSearchError(mode === "hex" ? "Hex bytes need an even number of hex digits" : "Enter something to find");
-      return;
-    }
-    if (parsed.needle.length > MAX_NEEDLE_BYTES) {
-      setSearchError(needleTooLongMessage(parsed.needle.length));
       return;
     }
     setSearchError("");
@@ -351,10 +350,10 @@ export default function HexViewer({ source, detection, onReady, active = true }:
     const next = Math.max(0, Math.min(caret + step, Math.max(0, source.size - 1)));
     setAnchor(event.shiftKey ? (anchor ?? caret) : next);
     setCaret(next);
-    const rowHeight = HEX_ROW_HEIGHT * zoomRef.current;
-    const topRow = Math.floor(scrollTop / rowHeight);
+    // Past the 6 M px scroll cap scrollTop is not rowHeight-scaled, so ask rowWindow where the view really is.
+    const win = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: zoomRef.current });
     const row = Math.floor(next / perRow);
-    if (row < topRow || row >= topRow + Math.floor(viewH / rowHeight)) scrollToRow(row);
+    if (row < win.firstRow || row >= win.firstRow + win.count) scrollToRow(row);
   };
 
   const keyHandler = useRef(onKeyDown);
@@ -518,7 +517,11 @@ export default function HexViewer({ source, detection, onReady, active = true }:
       <div className="hex-body">
         <ZoomWrapper active={active} containerRef={scrollRef} onScroll={onScroll} dataTestId="hex-scroll" className="scroll hex-scroll">
           {(zoom) => {
-            zoomRef.current = zoom;
+            if (zoomRef.current !== zoom) {
+              zoomRef.current = zoom;
+              // The fetch window above was computed for the old zoom; recompute it once this render commits.
+              queueMicrotask(() => setZoomTick((tick) => tick + 1));
+            }
             const win = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom });
             const nodes: ReactNode[] = [];
             let noticePage = -1;

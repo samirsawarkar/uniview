@@ -11,6 +11,7 @@ import {
   inspectBytes,
   parseHexNeedle,
   parseOffset,
+  rowScrollTop,
   rowWindow,
   textNeedle,
 } from "../../src/core/hex";
@@ -169,6 +170,22 @@ describe("searchBytes", () => {
     );
   });
 
+  it("lets findBytes alone enforce the needle limit", async () => {
+    let reads = 0;
+    const source: FileSource = {
+      ...sourceOf(new Uint8Array(64)),
+      readRange: async (start, end) => {
+        reads += 1;
+        return new ArrayBuffer(Math.max(0, end - start));
+      },
+    };
+    await expect(searchBytes(source, new Array(MAX_NEEDLE_BYTES + 1).fill(0x41), { chunk: 8 })).rejects.toThrow(
+      `Search needle is ${MAX_NEEDLE_BYTES + 1} bytes; the limit is ${MAX_NEEDLE_BYTES} bytes`,
+    );
+    // The limit lives in findBytes, so searchBytes has already read its first chunk.
+    expect(reads).toBe(1);
+  });
+
   it("reports progress and stops when cancelled", async () => {
     const source = sourceOf(new Uint8Array(64).fill(0x41));
     const progress: number[] = [];
@@ -252,5 +269,18 @@ describe("rowWindow", () => {
   it("gives the window more rows when zoomed out", () => {
     const zoomedOut = rowWindow({ ...base, totalRows: 100, scrollTop: 0, zoom: 0.5 });
     expect(zoomedOut.count).toBe(64);
+  });
+
+  it("puts a row back where rowWindow finds it, past the scroll cap too", () => {
+    const totalRows = 268_435_456; // 4 GB at 16 bytes per row
+    for (const rowIndex of [123_456_789, 251_658_240, totalRows - 1]) {
+      const top = rowScrollTop({ ...base, totalRows, rowIndex });
+      const win = rowWindow({ ...base, totalRows, scrollTop: top });
+      expect(win.firstRow).toBeLessThanOrEqual(rowIndex);
+      expect(win.firstRow + win.count).toBeGreaterThan(rowIndex);
+    }
+    const smallTop = rowScrollTop({ ...base, totalRows: 100, rowIndex: 50 });
+    expect(smallTop).toBe(700);
+    expect(rowWindow({ ...base, totalRows: 100, scrollTop: smallTop }).firstRow).toBe(33);
   });
 });

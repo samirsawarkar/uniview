@@ -1,5 +1,5 @@
 import type { FileSource } from "../../core/types";
-import { MAX_NEEDLE_BYTES, findBytes, needleTooLongMessage } from "../../core/hex";
+import { findBytes } from "../../core/hex";
 
 /** Bytes read per search step: big enough to be fast, small enough that progress moves. */
 export const SEARCH_CHUNK = 1024 * 1024;
@@ -35,7 +35,7 @@ export async function searchBytes(
   opts: SearchOptions = {},
 ): Promise<SearchResult> {
   const { chunk = SEARCH_CHUNK, limit = MAX_HITS, ignoreAsciiCase = false, signal, onProgress, yieldToUi = nextTask } = opts;
-  if (needle.length > MAX_NEEDLE_BYTES) throw new RangeError(needleTooLongMessage(needle.length));
+  // The needle limit lives in findBytes; its error reaches the caller unchanged.
   const pattern = Uint8Array.from(needle);
   const total = source.size;
   const hits: number[] = [];
