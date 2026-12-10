@@ -1,0 +1,30 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "hevc",
+      "codec_type": "video",
+      "profile": "Main 10",
+      "width": 3840,
+      "height": 2160,
+      "pix_fmt": "yuv420p10le",
+      "r_frame_rate": "24/1",
+      "avg_frame_rate": "24/1",
+      "disposition": { "default": 1, "attached_pic": 0 }
+    },
+    {
+      "index": 1,
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "channels": 2,
+      "disposition": { "default": 1 },
+      "tags": { "language": "eng" }
+    }
+  ],
+  "chapters": [],
+  "format": {
+    "filename": "uhd.mkv",
+    "format_name": "matroska,webm",
+    "duration": "180.000000"
+  }
+}

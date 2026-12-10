@@ -1,0 +1,33 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "flac",
+      "codec_type": "audio",
+      "channels": 2,
+      "disposition": { "default": 0 }
+    },
+    {
+      "index": 1,
+      "codec_name": "mjpeg",
+      "codec_type": "video",
+      "width": 1000,
+      "height": 1000,
+      "pix_fmt": "yuvj444p",
+      "r_frame_rate": "90000/1",
+      "avg_frame_rate": "0/0",
+      "disposition": { "default": 0, "attached_pic": 1 }
+    }
+  ],
+  "chapters": [],
+  "format": {
+    "filename": "track.flac",
+    "format_name": "flac",
+    "duration": "215.750000",
+    "tags": {
+      "TITLE": "Midnight Signal",
+      "ARTIST": "Analog Ensemble",
+      "ALBUM": "Test Tones"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "h264",
+      "codec_type": "video",
+      "profile": "High",
+      "width": 1920,
+      "height": 1080,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "24000/1001",
+      "avg_frame_rate": "24000/1001",
+      "disposition": { "default": 1, "attached_pic": 0 }
+    },
+    {
+      "index": 1,
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "channels": 2,
+      "disposition": { "default": 1 },
+      "tags": { "language": "eng", "title": "Stereo" }
+    }
+  ],
+  "chapters": [
+    { "id": 0, "start_time": "0.000000", "end_time": "60.000000", "tags": { "title": "Intro" } }
+  ],
+  "format": {
+    "filename": "sample.mp4",
+    "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+    "duration": "125.500000",
+    "tags": { "title": "Sample Video", "artist": "UniView" }
+  }
+}
