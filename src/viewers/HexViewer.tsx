@@ -10,9 +10,11 @@ import { describeError, formatBytes } from "../core/errors";
 import {
   BYTES_PER_ROW_OPTIONS,
   HEX_ROW_HEIGHT,
+  MAX_NEEDLE_BYTES,
   asciiChar,
   formatSelection,
   hexPair,
+  needleTooLongMessage,
   parseHexNeedle,
   parseOffset,
   rowScrollTop,
@@ -119,9 +121,12 @@ export default function HexViewer({ source, detection, onReady, active = true }:
   const viewH = viewHeight || DEFAULT_VIEW_HEIGHT;
   const rowCount = perRow > 0 ? Math.ceil(source.size / perRow) : 0;
 
-  // Pages to have ready are computed for both extremes of the zoom range, so zooming never has to refetch.
-  const fetchFirstRow = Math.max(0, Math.floor(scrollTop / (HEX_ROW_HEIGHT * MAX_ZOOM)) - 2);
-  const fetchLastRow = Math.ceil((scrollTop + viewH) / (HEX_ROW_HEIGHT * MIN_ZOOM)) + 4;
+  // Pages to have ready cover the window at both extremes of the zoom range, so zooming never has to refetch.
+  // rowWindow maps scrollTop proportionally once the file outgrows the 6 M px scrollbar, so raw scrollTop is wrong there.
+  const fetchAtMaxZoom = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: MAX_ZOOM, overscan: 0 });
+  const fetchAtMinZoom = rowWindow({ totalRows: rowCount, scrollTop, viewHeight: viewH, zoom: MIN_ZOOM, overscan: 0 });
+  const fetchFirstRow = Math.max(0, Math.min(fetchAtMaxZoom.firstRow, fetchAtMinZoom.firstRow) - 2);
+  const fetchLastRow = Math.max(fetchAtMaxZoom.firstRow + fetchAtMaxZoom.count, fetchAtMinZoom.firstRow + fetchAtMinZoom.count) + 4;
   const firstPage = Math.floor((fetchFirstRow * perRow) / HEX_PAGE);
   const lastPage = Math.max(firstPage, Math.floor((fetchLastRow * perRow) / HEX_PAGE));
   const pages = useHexPages(source, firstPage, lastPage);
@@ -198,6 +203,10 @@ export default function HexViewer({ source, detection, onReady, active = true }:
     const parsed = needleFor(query, mode);
     if (!parsed || parsed.needle.length === 0) {
       setSearchError(mode === "hex" ? "Hex bytes need an even number of hex digits" : "Enter something to find");
+      return;
+    }
+    if (parsed.needle.length > MAX_NEEDLE_BYTES) {
+      setSearchError(needleTooLongMessage(parsed.needle.length));
       return;
     }
     setSearchError("");
@@ -356,6 +365,9 @@ export default function HexViewer({ source, detection, onReady, active = true }:
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [active]);
+
+  // Unmounting the viewer must stop a running scan, or it keeps reading the rest of the file for nobody.
+  useEffect(() => () => searchCtl.current?.abort(), []);
 
   // Linked hover: a byte and its ASCII twin light up together, without a re-render per mouse move.
   const onHover = (event: ReactMouseEvent<HTMLDivElement>) => {

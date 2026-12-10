@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Detection, FileSource } from "../../src/core/types";
+import { MAX_CONTENT_PX } from "../../src/core/hex";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,6 +30,28 @@ function makeSource(bytes: Uint8Array, opts: { path?: string; failFrom?: number 
     },
     url: async () => "blob:hex-1",
     release: () => {},
+  };
+}
+
+const FOUR_GB = 4 * 1024 * 1024 * 1024;
+
+/** A 4 GB file that synthesises its reads instead of allocating them; every byte is zero. */
+function makeHugeSource(): { source: FileSource; calls: Array<{ start: number; end: number }> } {
+  const calls: Array<{ start: number; end: number }> = [];
+  return {
+    calls,
+    source: {
+      id: "hex-huge",
+      name: "huge.bin",
+      size: FOUR_GB,
+      readAll: async () => new ArrayBuffer(0),
+      readRange: async (start, end) => {
+        calls.push({ start, end });
+        return new ArrayBuffer(end - start);
+      },
+      url: async () => "blob:hex-huge",
+      release: () => {},
+    },
   };
 }
 
@@ -244,6 +267,59 @@ describe("HexViewer", () => {
     expect(panel).toContain("1");
     expect(panel).toContain("int16 LE");
     expect(panel).toContain("513"); // bytes 01 02
+  });
+
+  it("reads the pages around the displayed rows of a 4 GB file, by scroll and by go-to", async () => {
+    const { source, calls } = makeHugeSource();
+    await render(source);
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+
+    // The 6 M px scroll cap makes the scrollbar proportional: 75% down is 75% of the file.
+    await act(async () => {
+      scroller.scrollTop = (MAX_CONTENT_PX - 600) * 0.75;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await flush();
+    expect(calls.some(({ start }) => Math.abs(start - 0xc0000000) < 1024 * 1024)).toBe(true);
+
+    await goTo("0xF0000000");
+    await flush();
+    expect(calls.some(({ start }) => Math.abs(start - 0xf0000000) < 1024 * 1024)).toBe(true);
+    expect(qa(".hex-row").length).toBeGreaterThan(0);
+    expect(qa(".hex-byte").filter((cell) => cell.textContent === "??")).toHaveLength(0);
+  });
+
+  it("stops reading when the viewer unmounts in the middle of a search", async () => {
+    const calls: Array<[number, number]> = [];
+    let releaseChunk: () => void = () => {};
+    const source: FileSource = {
+      id: "hex-slow",
+      name: "slow.bin",
+      size: 8 * 1024 * 1024,
+      readAll: async () => new ArrayBuffer(0),
+      readRange: async (start, end) => {
+        calls.push([start, end]);
+        // Page reads answer at once; the first 1 MB search chunk waits for the test.
+        if (end - start > 64 * 1024) await new Promise<void>((resolve) => (releaseChunk = resolve));
+        return new ArrayBuffer(end - start);
+      },
+      url: async () => "blob:hex-slow",
+      release: () => {},
+    };
+    await render(source);
+
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    await setValue(input, "zzz");
+    await key(input!, { key: "Enter" });
+    const searchReads = () => calls.filter(([start, end]) => end - start > 64 * 1024).length;
+    expect(searchReads()).toBe(1);
+
+    await act(async () => root!.unmount());
+    root = null;
+    releaseChunk();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(searchReads()).toBe(1);
   });
 
   it("remembers the top offset per file", async () => {

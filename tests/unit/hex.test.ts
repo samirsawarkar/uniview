@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   MAX_CONTENT_PX,
+  MAX_NEEDLE_BYTES,
   asciiChar,
   findBytes,
   formatSelection,
@@ -131,6 +132,16 @@ describe("findBytes", () => {
     expect(findBytes(new Uint8Array([..."xxABC"].map((c) => c.charCodeAt(0))), textNeedle("ABC", "utf-8"))).toEqual([2]);
     expect(findBytes(hay, new Uint8Array())).toEqual([]);
   });
+
+  it("scans 1 MB with a 1,024-byte needle without the naive quadratic walk", () => {
+    const haystack = new Uint8Array(1024 * 1024).fill(0x41);
+    const needle = new Uint8Array(1024).fill(0x41);
+    needle[1023] = 0x42; // AAAA…AB is the worst case for a byte-by-byte scanner.
+    const started = performance.now();
+    expect(findBytes(haystack, needle)).toEqual([]);
+    // ~1 s naive, a few ms with a linear matcher; 400 ms leaves room for a slow machine.
+    expect(performance.now() - started).toBeLessThan(400);
+  });
 });
 
 describe("searchBytes", () => {
@@ -140,6 +151,22 @@ describe("searchBytes", () => {
     const result = await searchBytes(source, textNeedle("needle", "utf-8"), { chunk: 8 });
     expect(result.hits).toEqual([0, 9]);
     expect(result.cancelled).toBe(false);
+  });
+
+  it("reports a match that starts in one chunk and ends in the next, exactly once", async () => {
+    // "needle" starts at 3 (chunk 1 is bytes 0–7) and ends at 9 (chunk 2 is byte 8).
+    const text = "xxxneedle";
+    const source = sourceOf(new Uint8Array([...text].map((c) => c.charCodeAt(0))));
+    const result = await searchBytes(source, textNeedle("needle", "utf-8"), { chunk: 8 });
+    expect(result.hits).toEqual([3]);
+  });
+
+  it("caps the needle at 1,024 bytes with a clear message", async () => {
+    expect(MAX_NEEDLE_BYTES).toBe(1024);
+    const source = sourceOf(new Uint8Array(64));
+    await expect(searchBytes(source, new Array(1025).fill(0x41))).rejects.toThrow(
+      "Search needle is 1025 bytes; the limit is 1024 bytes",
+    );
   });
 
   it("reports progress and stops when cancelled", async () => {

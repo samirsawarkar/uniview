@@ -114,10 +114,17 @@ function lowerAscii(byte: number): number {
   return byte >= 0x41 && byte <= 0x5a ? byte + 32 : byte;
 }
 
+/** Longest needle a search accepts; a longer one costs more than it can ever find. */
+export const MAX_NEEDLE_BYTES = 1024;
+
+/** The one message findBytes, searchBytes and the find bar give when a query is over the limit. */
+export function needleTooLongMessage(size: number): string {
+  return `Search needle is ${size} bytes; the limit is ${MAX_NEEDLE_BYTES} bytes`;
+}
+
 /**
- * Offsets of `needle` inside `haystack`.
- * ponytail: naive scan; a chunk is at most 1 MB and most needles are a few bytes, so a smarter
- * algorithm would only pay off for long needles. Upgrade path: two-way string matching.
+ * Offsets of `needle` inside `haystack`, found with KMP so the scan stays linear:
+ * a long needle over a large chunk can no longer degrade into billions of byte comparisons.
  */
 export function findBytes(
   haystack: Uint8Array,
@@ -127,14 +134,24 @@ export function findBytes(
   const { from = 0, limit = Infinity, ignoreAsciiCase = false } = opts;
   const size = needle.length;
   const hits: number[] = [];
-  if (size === 0 || haystack.length < size) return hits;
-  const same = (a: number, b: number) => (ignoreAsciiCase ? lowerAscii(a) === lowerAscii(b) : a === b);
-  for (let start = Math.max(0, from); start <= haystack.length - size; start++) {
-    let i = 0;
-    while (i < size && same(haystack[start + i]!, needle[i]!)) i++;
-    if (i !== size) continue;
-    hits.push(start);
+  if (size === 0) return hits;
+  if (size > MAX_NEEDLE_BYTES) throw new RangeError(needleTooLongMessage(size));
+  if (haystack.length < size) return hits;
+  const at = ignoreAsciiCase ? lowerAscii : (byte: number) => byte;
+  // fail[i] is the longest proper prefix of needle[0..i] that is also a suffix of it.
+  const fail = new Array<number>(size).fill(0);
+  for (let i = 1, k = 0; i < size; i++) {
+    while (k > 0 && at(needle[i]!) !== at(needle[k]!)) k = fail[k - 1]!;
+    if (at(needle[i]!) === at(needle[k]!)) k++;
+    fail[i] = k;
+  }
+  for (let i = Math.max(0, from), k = 0; i < haystack.length; i++) {
+    while (k > 0 && at(haystack[i]!) !== at(needle[k]!)) k = fail[k - 1]!;
+    if (at(haystack[i]!) === at(needle[k]!)) k++;
+    if (k !== size) continue;
+    hits.push(i - size + 1);
     if (hits.length >= limit) break;
+    k = fail[k - 1]!;
   }
   return hits;
 }
