@@ -39,3 +39,6 @@ keystore.properties
 
 # stale receipts recreated at the repo root by tests
 /*.receipt.json.decision.json
+
+# downloaded third-party binaries (FFmpeg)
+vendor/
