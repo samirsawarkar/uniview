@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { detect } from "../core/detect";
 import { CorruptFileError } from "../core/errors";
 import type { FileSource } from "../core/types";
 import { Loading, Spacer, Toolbar, useLoad, useReady } from "./common";
@@ -29,11 +30,13 @@ export default function ImageViewer({ source, detection, onReady, active = true,
   const [paused, setPaused] = useState(false);
   const [frameIndex, setFrameIndex] = useState(0);
   const [frameCount, setFrameCount] = useState(0);
+  const [frameDurations, setFrameDurations] = useState<number[]>([]);
   const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const animFrames = useRef<{ image: VideoFrame; duration: number }[]>([]);
   const hasImageDecoder = typeof globalThis.ImageDecoder !== "undefined";
 
-  useEffect(() => {
-    setCurrentSource(source);
+  const reset = useCallback((next: FileSource) => {
+    setCurrentSource(next);
     setNatural(null);
     setError(null);
     setFallbackUrl(null);
@@ -42,18 +45,21 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     setPaused(false);
     setFrameIndex(0);
     setFrameCount(0);
-  }, [source]);
+    setFrameDurations([]);
+    animFrames.current = [];
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    const loader = getSiblings
-      ? (s: FileSource) => getSiblings(s)
-      : (window as unknown as { uniview?: { siblings?: (s: FileSource, f: string) => Promise<FileSource[]> } }).uniview?.siblings;
-    if (!loader) {
+    reset(source);
+  }, [source, reset]);
+
+  useEffect(() => {
+    if (!getSiblings) {
       setSiblings([]);
       return;
     }
-    Promise.resolve(loader(source, "image"))
+    let cancelled = false;
+    getSiblings(source)
       .then((list) => {
         if (!cancelled && Array.isArray(list)) setSiblings(list);
       })
@@ -84,18 +90,8 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     if (siblings.length === 0) return;
     const clamped = Math.max(0, Math.min(siblings.length - 1, nextIdx));
     const target = siblings[clamped];
-    if (target && target !== currentSource) {
-      setCurrentSource(target);
-      setNatural(null);
-      setError(null);
-      setFallbackUrl(null);
-      setPreviewUrl(null);
-      setFullLoaded(false);
-      setPaused(false);
-      setFrameIndex(0);
-      setFrameCount(0);
-    }
-  }, [siblings, currentSource]);
+    if (target && target !== currentSource) reset(target);
+  }, [siblings, currentSource, reset]);
 
   useEffect(() => {
     if (!active) return;
@@ -136,7 +132,12 @@ export default function ImageViewer({ source, detection, onReady, active = true,
   }, [showInfo, currentSource]);
 
   const url = useLoad(() => currentSource.url(), [currentSource]);
-  const isAnimated = detection.ext === "gif" || detection.ext === "webp" || detection.ext === "apng";
+  // A sibling must be judged by its own name/MIME, not the format of the tab's first file.
+  const ownDetection = useMemo(
+    () => (currentSource === source ? detection : detect(currentSource.name, new Uint8Array(), currentSource.mimeHint)),
+    [currentSource, source, detection],
+  );
+  const isAnimated = ownDetection.ext === "gif" || ownDetection.ext === "webp" || ownDetection.ext === "apng";
   const isLargeFile = currentSource.size > 15 * 1024 * 1024;
 
   // Fast preview for large photos (>15 MB) before full <img> decode completes.
@@ -156,36 +157,34 @@ export default function ImageViewer({ source, detection, onReady, active = true,
       if (ctx) {
         ctx.drawImage(bmp, 0, 0);
         setPreviewUrl(canvas.toDataURL("image/jpeg", 0.85));
-        setNatural((n) => n ?? { w: bmp.width, h: bmp.height });
       }
       bmp.close();
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [currentSource, isLargeFile]);
 
+  const drawAnimFrame = (idx: number) => {
+    const c = animCanvasRef.current;
+    const f = animFrames.current[idx];
+    if (!c || !f) return;
+    if (c.width !== f.image.displayWidth || c.height !== f.image.displayHeight) {
+      c.width = f.image.displayWidth;
+      c.height = f.image.displayHeight;
+    }
+    c.getContext("2d")?.drawImage(f.image, 0, 0);
+  };
+
   // Animated GIF/WebP/APNG playback via ImageDecoder when available.
   useEffect(() => {
     if (!isAnimated || !hasImageDecoder || !currentSource.readAll) return;
     let cancelled = false;
     let decoder: ImageDecoder | null = null;
-    let timer: number | null = null;
     const frames: { image: VideoFrame; duration: number }[] = [];
-
-    const drawFrame = (idx: number) => {
-      const c = animCanvasRef.current;
-      const f = frames[idx];
-      if (!c || !f) return;
-      if (c.width !== f.image.displayWidth || c.height !== f.image.displayHeight) {
-        c.width = f.image.displayWidth;
-        c.height = f.image.displayHeight;
-      }
-      const ctx = c.getContext("2d");
-      ctx?.drawImage(f.image, 0, 0);
-    };
+    animFrames.current = frames;
 
     currentSource.readAll().then(async (buf) => {
       if (cancelled) return;
-      const mime = detection.ext === "gif" ? "image/gif" : detection.ext === "webp" ? "image/webp" : "image/png";
+      const mime = ownDetection.ext === "gif" ? "image/gif" : ownDetection.ext === "webp" ? "image/webp" : "image/png";
       decoder = new ImageDecoder({ data: buf, type: mime });
       await decoder.tracks.ready;
       const count = decoder.tracks.selectedTrack?.frameCount ?? 1;
@@ -197,26 +196,30 @@ export default function ImageViewer({ source, detection, onReady, active = true,
         frames.push({ image: res.image, duration: Math.max(20, (res.image.duration ?? 100000) / 1000) });
         if (i === 0) {
           setNatural({ w: res.image.displayWidth, h: res.image.displayHeight });
-          drawFrame(0);
+          drawAnimFrame(0);
         }
       }
+      if (!cancelled) setFrameDurations(frames.map((f) => f.duration));
     }).catch(() => {});
 
     return () => {
       cancelled = true;
-      if (timer !== null) window.clearTimeout(timer);
+      if (animFrames.current === frames) animFrames.current = [];
       for (const f of frames) f.image.close();
       decoder?.close();
     };
-  }, [currentSource, isAnimated, hasImageDecoder, detection.ext]);
+  }, [currentSource, isAnimated, hasImageDecoder, ownDetection.ext]);
 
+  // Draw the current frame, then hold it for that frame's own ImageDecoder duration.
   useEffect(() => {
-    if (!isAnimated || !hasImageDecoder || paused || frameCount <= 1) return;
+    if (!isAnimated || !hasImageDecoder) return;
+    drawAnimFrame(frameIndex);
+    if (paused || frameCount <= 1 || frameDurations.length === 0) return;
     const id = window.setTimeout(() => {
       setFrameIndex((i) => (i + 1) % frameCount);
-    }, 100);
+    }, frameDurations[frameIndex] ?? 100);
     return () => window.clearTimeout(id);
-  }, [isAnimated, hasImageDecoder, paused, frameCount, frameIndex]);
+  }, [isAnimated, hasImageDecoder, paused, frameCount, frameIndex, frameDurations]);
 
   useEffect(() => {
     if (!active || !isAnimated || !hasImageDecoder || frameCount <= 1) return;
@@ -236,11 +239,11 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, isAnimated, hasImageDecoder, frameCount]);
 
-  const isUnsupported = /not supported/i.test(detection.label);
+  const isUnsupported = /not supported/i.test(ownDetection.label);
   if (isUnsupported) {
     return (
       <div className="image-unsupported-card">
-        <h3>{detection.label}</h3>
+        <h3>{ownDetection.label}</h3>
         <p>{currentSource.name} ({formatBytes(currentSource.size)}) cannot be rendered directly by this viewer.</p>
         {onFallback && (
           <div className="image-unsupported-actions">
@@ -292,7 +295,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     setError("This image could not be decoded. It may be damaged or use an unsupported encoding.");
   };
 
-  const displayUrl = fallbackUrl ?? (fullLoaded || !previewUrl ? url : previewUrl);
+  const showPreview = !!previewUrl && !fullLoaded && !fallbackUrl;
 
   const extraToolbar = (
     <>
@@ -320,7 +323,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     <aside className="image-info-panel" aria-label="Image information">
       <h3>Image info</h3>
       <div className="image-info-row"><span className="image-info-label">Name</span><span className="image-info-value">{currentSource.name}</span></div>
-      <div className="image-info-row"><span className="image-info-label">Format</span><span className="image-info-value">{detection.label}</span></div>
+      <div className="image-info-row"><span className="image-info-label">Format</span><span className="image-info-value">{ownDetection.label}</span></div>
       {natural && <div className="image-info-row"><span className="image-info-label">Dimensions</span><span className="image-info-value">{natural.w} × {natural.h}</span></div>}
       <div className="image-info-row"><span className="image-info-label">Size</span><span className="image-info-value">{formatBytes(currentSource.size)}</span></div>
       {exif.camera && <div className="image-info-row"><span className="image-info-label">Camera</span><span className="image-info-value">{exif.camera}</span></div>}
@@ -331,7 +334,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
 
   return (
     <ZoomStage
-      label={detection.label}
+      label={ownDetection.label}
       natural={natural}
       onReady={onReady}
       active={active}
@@ -343,17 +346,20 @@ export default function ImageViewer({ source, detection, onReady, active = true,
             <canvas ref={animCanvasRef} style={style} aria-label={currentSource.name} />
           )}
           {(!isAnimated || !hasImageDecoder) && (
-            <img
-              src={displayUrl}
-              alt={currentSource.name}
-              style={style}
-              draggable={false}
-              onLoad={(e) => {
-                setFullLoaded(true);
-                setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 });
-              }}
-              onError={handleImgError}
-            />
+            <>
+              {showPreview && <img src={previewUrl!} alt="" aria-hidden="true" style={style} draggable={false} />}
+              <img
+                src={fallbackUrl ?? url}
+                alt={currentSource.name}
+                style={showPreview ? { display: "none" } : style}
+                draggable={false}
+                onLoad={(e) => {
+                  setFullLoaded(true);
+                  setNatural({ w: e.currentTarget.naturalWidth || 300, h: e.currentTarget.naturalHeight || 150 });
+                }}
+                onError={handleImgError}
+              />
+            </>
           )}
         </>
       )}
@@ -445,6 +451,8 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
     fit,
     onResetToFit: () => setZoom("fit"),
     enabled: active,
+    plainWheel: true,
+    skipDoubleClick: true,
   });
 
   useEffect(() => {
@@ -534,22 +542,6 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
         ref={stage}
         onMouseDown={onMouseDown}
         onDoubleClick={toggleFullscreen}
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) return;
-          e.preventDefault();
-          const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-          const next = Math.max(0.05, Math.min(16, scale * factor));
-          const el = stage.current;
-          if (el) {
-            const rect = el.getBoundingClientRect();
-            const cx = e.clientX - rect.left + el.scrollLeft;
-            const cy = e.clientY - rect.top + el.scrollTop;
-            const ratio = next / scale;
-            el.scrollLeft = cx * ratio - (e.clientX - rect.left);
-            el.scrollTop = cy * ratio - (e.clientY - rect.top);
-          }
-          setZoom(next);
-        }}
         style={{
           cursor: isLarger ? (isPanning ? "grabbing" : "grab") : undefined,
           userSelect: isPanning ? "none" : undefined,

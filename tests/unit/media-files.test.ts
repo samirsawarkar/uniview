@@ -85,14 +85,16 @@ describe("media-files: siblings", () => {
     expect(await make(tree).siblings("media/notes.txt")).toEqual([]);
   });
 
-  it("supports image family siblings (jpg, png, webp, svg, heic, etc.)", async () => {
+  it("supports image family siblings but leaves TIFF and HEIC out of the list", async () => {
     const tree: Tree = {
       photos: [
         { name: "a.jpg" },
         { name: "b.png" },
         { name: "c.webp" },
         { name: "d.svg" },
-        { name: "e.heic" },
+        { name: "e.tif" },
+        { name: "f.tiff" },
+        { name: "g.heic" },
         { name: "clip.mp4" },
       ],
     };
@@ -101,7 +103,6 @@ describe("media-files: siblings", () => {
       "b.png",
       "c.webp",
       "d.svg",
-      "e.heic",
     ]);
   });
 

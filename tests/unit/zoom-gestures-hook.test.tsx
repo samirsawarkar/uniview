@@ -16,12 +16,13 @@ if (typeof globalThis.cancelAnimationFrame === "undefined") {
 interface HarnessProps {
   enabled?: boolean;
   skipDoubleClick?: boolean;
+  plainWheel?: boolean;
   onPreview?: (preview: ZoomPreview | null) => void;
 }
 
 let zoom = 1;
 
-function Harness({ enabled, skipDoubleClick, onPreview }: HarnessProps) {
+function Harness({ enabled, skipDoubleClick, plainWheel, onPreview }: HarnessProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [z, setZ] = useState(1);
   zoom = z;
@@ -33,6 +34,7 @@ function Harness({ enabled, skipDoubleClick, onPreview }: HarnessProps) {
     fit: 1,
     enabled,
     skipDoubleClick,
+    plainWheel,
     onPreview,
   });
   return (
@@ -132,6 +134,43 @@ describe("useZoomGestures gating (D1/D2)", () => {
     tap(stage());
     fire(stage(), new MouseEvent("dblclick", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 }));
     expect(zoom).toBe(1);
+  });
+});
+
+describe("useZoomGestures plain wheel (image stage)", () => {
+  let root: Root;
+  let host: HTMLDivElement;
+
+  beforeEach(() => {
+    zoom = 1;
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+  });
+
+  const render = (props: HarnessProps) => act(() => root.render(<Harness {...props} />));
+  const stage = () => host.querySelector('[data-testid="stage"]') as HTMLElement;
+
+  it("leaves plain wheel to native scrolling unless plainWheel is set", () => {
+    render({});
+    const e = wheel(stage(), { deltaY: -120 });
+    expect(e.defaultPrevented).toBe(false);
+    expect(zoom).toBe(1);
+  });
+
+  it("zooms toward the cursor on plain wheel when plainWheel is set", () => {
+    render({ plainWheel: true });
+    const e = wheel(stage(), { deltaY: -120 });
+    expect(e.defaultPrevented).toBe(true);
+    expect(zoom).toBeGreaterThan(1);
+    // Focal point (10, 10) stays put: the scroll moved toward it.
+    expect(stage().scrollLeft).toBeGreaterThan(0);
+    expect(stage().scrollTop).toBeGreaterThan(0);
   });
 });
 
