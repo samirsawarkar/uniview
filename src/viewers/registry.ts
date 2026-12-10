@@ -1,5 +1,7 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import { createElement, lazy, useMemo, type ComponentType, type LazyExoticComponent } from "react";
 import type { FormatKind } from "../core/types";
+import { getBridge } from "../shells";
+import { createMediaServices } from "./media/desktop-services";
 import type { ViewerProps } from "./types";
 
 type Lazy = LazyExoticComponent<ComponentType<ViewerProps>>;
@@ -8,7 +10,15 @@ type Lazy = LazyExoticComponent<ComponentType<ViewerProps>>;
 const pdf = lazy(() => import("./PdfViewer"));
 const image = lazy(() => import("./ImageViewer"));
 const tiff = lazy(() => import("./TiffViewer"));
-const media = lazy(() => import("./MediaViewer"));
+const media = lazy(async () => {
+  const { default: MediaViewer } = await import("./MediaViewer");
+  const WiredMediaViewer = (props: ViewerProps) => {
+    const bridge = getBridge();
+    const services = useMemo(() => createMediaServices(bridge), [bridge]);
+    return createElement(MediaViewer, { ...props, services });
+  };
+  return { default: WiredMediaViewer };
+});
 const docx = lazy(() => import("./DocxViewer"));
 const sheet = lazy(() => import("./SheetViewer"));
 const pptx = lazy(() => import("./PptxViewer"));

@@ -17,7 +17,11 @@ describe("installer: Windows file associations in build/installer.nsh", () => {
 
     const installMatch = content.match(/!macro customInstall([\s\S]*?)!macroend/);
     expect(installMatch, "build/installer.nsh must contain customInstall macro").toBeTruthy();
-    const installBody = installMatch![1]!;
+    // customInstall registers each extension through one macro; expand its body once per !insertmacro call.
+    const macro = content.match(/!macro UniViewRegisterExt EXT FAMILY TYPE_NAME([\s\S]*?)!macroend/);
+    expect(macro, "build/installer.nsh must define the UniViewRegisterExt macro").toBeTruthy();
+    const calls = [...installMatch![1]!.matchAll(/!insertmacro UniViewRegisterExt (\S+)/g)].map((c) => c[1]!);
+    const installBody = calls.map((ext) => macro![1]!.replaceAll("${EXT}", ext)).join("\n");
 
     const uninstallMatch = content.match(/!macro customUnInstall([\s\S]*?)!macroend/);
     expect(uninstallMatch, "build/installer.nsh must contain customUnInstall macro").toBeTruthy();

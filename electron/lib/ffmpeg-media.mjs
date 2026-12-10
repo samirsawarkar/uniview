@@ -36,9 +36,28 @@ const BITMAP_ERR_RE = /bitmap|Subtitle encoding currently only possible/i;
 
 const PROBE_TIMEOUT_MS = 15_000;
 const SUBTITLE_TIMEOUT_MS = 60_000;
+const COVER_TIMEOUT_MS = 10_000;
 const ENCODERS_TIMEOUT_MS = 15_000;
 const STDERR_MAX_BYTES = 65_536;
+const MAX_COVER_DATA_URL_BYTES = 512 * 1024;
 const FRAG_MP4_FLAGS = "frag_keyframe+empty_moov+default_base_moof";
+
+function buildWhitelistArgs() {
+  return ["-protocol_whitelist", "file,pipe", "-format_whitelist", FORMAT_WHITELIST];
+}
+
+function buildFfmpegInputArgs(absPath, beforeInput = []) {
+  return [
+    "-nostdin",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    ...buildWhitelistArgs(),
+    ...beforeInput,
+    "-i",
+    `file:${absPath}`,
+  ];
+}
 
 function tailStderr(text) {
   if (typeof text !== "string" || text.length === 0) return "";
@@ -334,7 +353,7 @@ export function createFfmpegMedia({
     return platform === "win32" ? abs.toLowerCase() : abs;
   }
 
-  function runExecWithTimeout(bin, args, timeoutMs, maxBuffer, timeoutMessage) {
+  function runExecWithTimeout(bin, args, timeoutMs, maxBuffer, timeoutMessage, { encoding } = {}) {
     if (activeProcesses.size >= maxProcesses) {
       return Promise.resolve({
         error: `Too many concurrent media processes (max ${maxProcesses}).`,
@@ -369,18 +388,28 @@ export function createFfmpegMedia({
         finish({ error: timeoutMessage, timedOut: true, stdout: "", stderr: "" });
       }, timeoutMs);
 
+      const execOpts = { timeout: timeoutMs, maxBuffer, windowsHide: true, shell: false };
+      if (encoding) execOpts.encoding = encoding;
+
       try {
         child = execFile(
           bin,
           args,
-          { timeout: timeoutMs, maxBuffer, windowsHide: true, shell: false },
+          execOpts,
           (err, stdout, stderr) => {
             if (child && !timedOut) {
               activeProcesses.delete(child);
             }
             finish({
               error: err ? err.message || "Process failed." : null,
-              stdout: typeof stdout === "string" ? stdout : String(stdout ?? ""),
+              stdout:
+                encoding === "buffer"
+                  ? Buffer.isBuffer(stdout)
+                    ? stdout
+                    : Buffer.from(stdout ?? "")
+                  : typeof stdout === "string"
+                    ? stdout
+                    : String(stdout ?? ""),
               stderr: tailStderr(typeof stderr === "string" ? stderr : String(stderr ?? "")),
             });
           }
@@ -414,10 +443,7 @@ export function createFfmpegMedia({
       "-v",
       "error",
       "-hide_banner",
-      "-protocol_whitelist",
-      "file,pipe",
-      "-format_whitelist",
-      FORMAT_WHITELIST,
+      ...buildWhitelistArgs(),
       "-print_format",
       "json",
       "-show_format",
@@ -597,20 +623,9 @@ export function createFfmpegMedia({
       };
     }
 
-    const args = [
-      "-nostdin",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-protocol_whitelist",
-      "file,pipe",
-      "-format_whitelist",
-      FORMAT_WHITELIST,
-    ];
-    if (typeof start === "number" && Number.isFinite(start) && start > 0) {
-      args.push("-ss", String(start));
-    }
-    args.push("-i", `file:${absPath}`);
+    const beforeInput =
+      typeof start === "number" && Number.isFinite(start) && start > 0 ? ["-ss", String(start)] : [];
+    const args = buildFfmpegInputArgs(absPath, beforeInput);
 
     if (plan.video === null) {
       args.push("-vn");
@@ -758,16 +773,7 @@ export function createFfmpegMedia({
 
     const absPath = resolve(filePath);
     const args = [
-      "-nostdin",
-      "-hide_banner",
-      "-loglevel",
-      "error",
-      "-protocol_whitelist",
-      "file,pipe",
-      "-format_whitelist",
-      FORMAT_WHITELIST,
-      "-i",
-      `file:${absPath}`,
+      ...buildFfmpegInputArgs(absPath),
       "-map",
       `0:${streamIndex}`,
       "-f",
@@ -793,6 +799,61 @@ export function createFfmpegMedia({
     }
 
     return { vtt: res.stdout };
+  }
+
+  async function cover(filePath) {
+    if (!ffmpegPath || typeof ffmpegPath !== "string") {
+      return { error: "ffmpeg executable is not configured." };
+    }
+    if (typeof filePath !== "string" || filePath.trim().length === 0) {
+      return { error: "Invalid media file path." };
+    }
+
+    const absPath = resolve(filePath);
+    const args = [
+      ...buildFfmpegInputArgs(absPath),
+      "-an",
+      "-sn",
+      "-dn",
+      "-map",
+      "0:v:0",
+      "-frames:v",
+      "1",
+      "-vf",
+      "scale='min(512,iw)':-2",
+      "-c:v",
+      "mjpeg",
+      "-f",
+      "image2pipe",
+      "pipe:1",
+    ];
+
+    const res = await runExecWithTimeout(
+      ffmpegPath,
+      args,
+      COVER_TIMEOUT_MS,
+      MAX_COVER_DATA_URL_BYTES,
+      "Cover extraction timed out.",
+      { encoding: "buffer" }
+    );
+
+    if (res.timedOut) return { error: "Cover extraction timed out." };
+    if (res.limitExceeded) return { error: res.error };
+    if (res.error) {
+      return { error: res.stderr.trim() || "Could not extract cover art." };
+    }
+
+    const buf = Buffer.isBuffer(res.stdout) ? res.stdout : Buffer.from(res.stdout ?? "");
+    if (buf.length === 0) {
+      return { error: "No cover art found." };
+    }
+
+    const dataUrl = `data:image/jpeg;base64,${buf.toString("base64")}`;
+    if (dataUrl.length > MAX_COVER_DATA_URL_BYTES) {
+      return { error: "Cover art exceeds 512 KB limit." };
+    }
+
+    return { dataUrl };
   }
 
   function killAll() {
@@ -822,6 +883,7 @@ export function createFfmpegMedia({
       }),
     stream,
     extractSubtitle,
+    cover,
     encoders,
     killAll,
   };

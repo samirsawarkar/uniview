@@ -89,7 +89,42 @@ contextBridge.exposeInMainWorld("uniview", {
       Number(size),
       scopeId ? String(scopeId) : undefined
     ),
+  fileIcon: (token, size = "normal", scopeId) =>
+    ipcRenderer.invoke(
+      "uniview:file-icon",
+      String(token),
+      String(size),
+      scopeId ? String(scopeId) : undefined
+    ),
   reveal: (token) => ipcRenderer.send("uniview:reveal", String(token)),
+  media: {
+    info: (token, scopeId, caps) =>
+      ipcRenderer.invoke(
+        "media:info",
+        String(token),
+        scopeId ? String(scopeId) : undefined,
+        caps && typeof caps === "object" ? caps : undefined
+      ),
+    siblings: (token) => ipcRenderer.invoke("media:siblings", String(token)),
+    subtitles: (token) => ipcRenderer.invoke("media:subtitles", String(token)),
+    subtitleEmbedded: (token, index, scopeId) =>
+      ipcRenderer.invoke(
+        "media:subtitle-embedded",
+        String(token),
+        Number(index),
+        scopeId ? String(scopeId) : undefined
+      ),
+    stream: (token, opts) => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      return ipcRenderer.invoke("media:stream", String(token), {
+        start: typeof o.start === "number" ? o.start : 0,
+        audioIndex: Number.isInteger(o.audioIndex) ? o.audioIndex : undefined,
+        caps: o.caps && typeof o.caps === "object" ? o.caps : {},
+        scopeId: o.scopeId ? String(o.scopeId) : undefined,
+      });
+    },
+    pickSubtitle: () => ipcRenderer.invoke("media:pick-subtitle"),
+  },
   tabClosed: (scopeId) => ipcRenderer.send("uniview:tab-closed", String(scopeId)),
   /** Absolute path of a dropped File, so desktop drops stream from disk and appear in recents. */
   pathOf: (file) => {

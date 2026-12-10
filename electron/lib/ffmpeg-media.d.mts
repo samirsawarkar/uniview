@@ -122,6 +122,7 @@ export interface FfmpegMedia {
     streamIndex: number,
     options?: SubtitleOptions
   ): Promise<{ vtt: string } | { error: string }>;
+  cover(path: string): Promise<{ dataUrl: string } | { error: string }>;
   encoders(): Promise<string[]>;
   killAll(): void;
 }

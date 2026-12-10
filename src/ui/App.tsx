@@ -4,8 +4,9 @@ import { blobSource } from "../shells/sources";
 import { getBridge } from "../shells";
 import { formatBytes } from "../core/errors";
 import { TabView } from "./TabView";
-import { badgeFor, KindBadge } from "./badges";
-import { loadRecents, rememberRecent, forgetRecent, type Recent } from "./recents";
+import { FileIcon } from "./badges";
+import { loadRecents, rememberRecent, forgetRecent, updateRecentIcon, type Recent } from "./recents";
+import { captureRecentThumb, RecentThumb } from "./recent-thumbs";
 import { SharingPanel } from "./remote/SharingPanel";
 import { AgentsPanel } from "./AgentsPanel";
 import { PairDialog } from "./remote/PairDialog";
@@ -127,9 +128,49 @@ export function App() {
         setRecents(rememberRecent({ name: f.name, size: f.size, remote: f.remote }));
       } else {
         setRecents(rememberRecent({ name: f.name, path: f.path, size: f.size }));
+        if (f.path && bridge.fileIcon) {
+          const targetPath = f.path;
+          void bridge.fileIcon(f, "normal").then((blob) => {
+            if (!blob || typeof FileReader === "undefined") return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === "string") {
+                setRecents(updateRecentIcon(targetPath, reader.result));
+              }
+            };
+            reader.readAsDataURL(blob);
+          }).catch(() => {});
+        }
       }
     }
-  }, [activeId]);
+  }, [activeId, bridge]);
+
+  const replaceTabSource = useCallback((tabId: string, file: FileSource) => {
+    const oldSource = tabsRef.current.find((t) => t.id === tabId)?.source;
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              source: file,
+              detection: undefined,
+              scopeId: (file as any).scopeId ?? scopeIdOf(file),
+              sessionId: (file as any).sessionId,
+            }
+          : t
+      )
+    );
+    if (oldSource && oldSource !== file) {
+      try {
+        oldSource.release();
+      } catch {}
+    }
+    if (file.remote) {
+      setRecents(rememberRecent({ name: file.name, size: file.size, remote: file.remote }));
+    } else {
+      setRecents(rememberRecent({ name: file.name, path: file.path, size: file.size }));
+    }
+  }, []);
 
   const closeTab = useCallback((id: string) => {
     setTabs((prev) => {
@@ -552,7 +593,13 @@ export function App() {
 
   const hostFor = (hostId: string) => hosts.find((h) => h.hostId === hostId);
 
-  const onDetected = useCallback((id: string, d: Detection) => setTabs((prev) => prev.map((t) => (t.id === id ? (t.detection === d ? t : { ...t, detection: d }) : t))), []);
+  const onDetected = useCallback((id: string, d: Detection) => {
+    setTabs((prev) => prev.map((t) => (t.id === id ? (t.detection === d ? t : { ...t, detection: d }) : t)));
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (tab?.source && !tab.source.remote) {
+      void captureRecentThumb(bridge, tab.source, d.kind);
+    }
+  }, [bridge]);
   const onReady = useCallback((tab: Tab, ms: number) => {
     (window.__univiewMetrics ??= []).push({ name: tab.source?.name ?? "", kind: tab.detection?.kind, ms: Math.round(ms) });
   }, []);
@@ -572,7 +619,7 @@ export function App() {
               onClick={() => setActiveId(t.id)}
               title={t.source ? `${t.source.path ?? t.source.name}\n${t.detection?.label ?? ""} · ${formatBytes(t.source.size)}` : "New tab"}
             >
-              {t.source ? <KindBadge kind={t.detection?.kind} small /> : <span className="tab-home" aria-hidden>{t.page?.kind === "sharing" ? "⇄" : t.page?.kind === "agents" ? "🤖" : t.page?.kind === "remote" ? "🖥" : <img className="tab-logo" src={logoUrl} alt="" />}</span>}
+              {t.source ? <FileIcon source={t.source} kind={t.detection?.kind} small /> : <span className="tab-home" aria-hidden>{t.page?.kind === "sharing" ? "⇄" : t.page?.kind === "agents" ? "🤖" : t.page?.kind === "remote" ? "🖥" : <img className="tab-logo" src={logoUrl} alt="" />}</span>}
               <span className="tab-title">{t.source?.name ?? pageTitle(t, hosts)}</span>
               <button className="tab-close" aria-label={`Close ${t.source?.name ?? "tab"}`} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
             </div>
@@ -619,7 +666,13 @@ export function App() {
                 detection={t.agentSupplied ? t.detection : undefined}
                 onDetected={(d) => { onDetected(t.id, d); }}
                 onReady={(ms) => onReady(t, ms)}
-                onOpen={(f) => openFiles(f, false)}
+                onOpen={(f) => {
+                  if ((t.detection?.kind === "video" || t.detection?.kind === "audio") && f.length === 1) {
+                    replaceTabSource(t.id, f[0]!);
+                  } else {
+                    openFiles(f, false);
+                  }
+                }}
                 active={t.id === activeId}
               />
             ) : t.page?.kind === "sharing" && bridge.share ? (
@@ -755,7 +808,7 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
       )}
       <button className="omni-open" onClick={onPick} title="Open files (Ctrl+O)">Open</button>
       <div className="omnibox-wrap">
-        <span className="omni-icon" aria-hidden>{active.source ? <KindBadge kind={active.detection?.kind} small /> : "🔍"}</span>
+        <span className="omni-icon" aria-hidden>{active.source ? <FileIcon source={active.source} kind={active.detection?.kind} small /> : "🔍"}</span>
         <input
           id="omnibox"
           className="omnibox"
@@ -1068,11 +1121,12 @@ function Home({
                 <li key={r.path ?? r.name}>
                   <button
                     type="button"
-                    className="recent plain"
+                    className="recent"
                     disabled={!canOpen}
                     onClick={() => onReopen(r)}
                     title={canOpen ? r.path : "Reopen by choosing the file again"}
                   >
+                    <RecentThumb recent={r} />
                     <span className="recent-name">{r.name}</span>
                     <span className="muted small ellipsis">
                       {r.path ?? formatBytes(r.size)}

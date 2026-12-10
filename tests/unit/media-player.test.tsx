@@ -502,4 +502,56 @@ describe("MediaViewer player-ui", () => {
     const updatedBg = getComputedStyle(captionBox).backgroundColor;
     expect(updatedBg).not.toBe(initialBg);
   });
+
+  it("starts directly in stream mode when services.info reports a non-direct planMode without falling back via MediaError", async () => {
+    const streamMock = vi.fn(async (_s, opts: { start: number }) => ({
+      url: `uniview-media://stream-1/${opts.start}`,
+      startOffset: opts.start,
+      duration: 180,
+      mode: "remux" as const,
+    }));
+    const services = makeFakeServices({
+      info: async () => ({
+        duration: 180,
+        chapters: [],
+        audioTracks: [],
+        stats: {},
+        planMode: "remux",
+      }),
+      stream: streamMock,
+    });
+
+    await renderPlayer({ source: makeSource("movie.mkv", 2048), services });
+    expect(streamMock).toHaveBeenCalledTimes(1);
+    expect(streamMock).toHaveBeenCalledWith(expect.anything(), { start: 0, audioTrack: undefined });
+
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    expect(video).toBeTruthy();
+    expect(video.getAttribute("src")).toBe("uniview-media://stream-1/0");
+  });
+
+  it("shows the error card when services.info reports unsupported or stream returns null for non-direct planMode", async () => {
+    const unsupportedServices = makeFakeServices({
+      info: async () => ({
+        chapters: [],
+        audioTracks: [],
+        stats: {},
+        planMode: "unsupported",
+      }),
+    });
+    await renderPlayer({ source: makeSource("weird.avi", 1024), services: unsupportedServices });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Cannot play");
+
+    const nullStreamServices = makeFakeServices({
+      info: async () => ({
+        chapters: [],
+        audioTracks: [],
+        stats: {},
+        planMode: "transcode",
+      }),
+      stream: async () => null,
+    });
+    await renderPlayer({ source: makeSource("weird2.avi", 1024), services: nullStreamServices });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("Cannot play");
+  });
 });

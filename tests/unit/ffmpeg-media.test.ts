@@ -131,6 +131,11 @@ function makeExecFileMock(handlers: {
       return child as any;
     }
 
+    if (args.includes("image2pipe")) {
+      queueMicrotask(() => cb(null, Buffer.from([0xff, 0xd8, 0xff, 0xd9]), ""));
+      return child as any;
+    }
+
     queueMicrotask(() => cb(new Error("Unexpected execFile call"), "", ""));
     return child as any;
   });
@@ -921,6 +926,115 @@ describe("ffmpeg-media: extractSubtitle", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     const res = await p;
     expect(res).toEqual({ error: expect.stringMatching(/timed out/i) });
+  });
+});
+
+describe("ffmpeg-media: cover & whitelist invariant", () => {
+  it("extracts cover art as a jpeg data URL with -format_whitelist before -i and binary buffer encoding", async () => {
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const execFile = vi.fn((_bin: string, _args: string[], opts: any, cb: any) => {
+      expect(opts?.encoding).toBe("buffer");
+      expect(opts?.maxBuffer).toBe(512 * 1024);
+      expect(opts?.shell).not.toBe(true);
+      queueMicrotask(() => cb(null, jpegBytes, Buffer.alloc(0)));
+      return { kill: vi.fn() } as any;
+    });
+
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: execFile as any,
+      spawn: vi.fn() as any,
+    });
+
+    const res = await (media as any).cover("/music/track.flac");
+    expect(res).toEqual({ dataUrl: `data:image/jpeg;base64,${jpegBytes.toString("base64")}` });
+
+    const [bin, args] = execFile.mock.calls[0]!;
+    expect(bin).toBe("/bin/ffmpeg");
+    const inputIdx = args.indexOf("-i");
+    const formatWlIdx = args.indexOf("-format_whitelist");
+    const protoWlIdx = args.indexOf("-protocol_whitelist");
+    expect(formatWlIdx).toBeGreaterThanOrEqual(0);
+    expect(formatWlIdx).toBeLessThan(inputIdx);
+    expect(args[formatWlIdx + 1]).toBe(EXPECTED_FORMAT_WHITELIST);
+    expect(protoWlIdx).toBeGreaterThanOrEqual(0);
+    expect(protoWlIdx).toBeLessThan(inputIdx);
+    expect(args[protoWlIdx + 1]).toBe("file,pipe");
+    expect(args[inputIdx + 1]).toBe(`file:${path.resolve("/music/track.flac")}`);
+  });
+
+  it("enforces maxProcesses and 512 KB dataUrl cap on cover()", async () => {
+    const oversized = Buffer.alloc(400_000, 0xab);
+    const execFile = vi.fn((_bin: string, _args: string[], _opts: any, cb: any) => {
+      queueMicrotask(() => cb(null, oversized, Buffer.alloc(0)));
+      return { kill: vi.fn() } as any;
+    });
+    const spawn = vi.fn(() => makeFakeChild() as any);
+
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: execFile as any,
+      spawn: spawn as any,
+      maxProcesses: 1,
+    });
+
+    const tooBig = await (media as any).cover("/music/big.flac");
+    expect(tooBig).toEqual({ error: expect.stringMatching(/512|limit|size/i) });
+
+    const stream = media.stream("/videos/a.mkv", {
+      plan: { mode: "remux", container: "mp4", video: "copy", audio: "copy" },
+    });
+    const refused = await (media as any).cover("/music/track.flac");
+    expect(refused).toEqual({ error: expect.stringMatching(/concurrent|max|too many/i) });
+    stream.kill();
+  });
+
+  it("includes -format_whitelist and -protocol_whitelist before -i on every ffmpeg/ffprobe invocation that takes an input", async () => {
+    const invocations: { bin: string; args: string[] }[] = [];
+    const execFile = makeExecFileMock({
+      ffprobe: { "clip.mkv": loadFixture("mkv-h264-ac3.json") },
+      encodersOutput: "",
+    });
+    const spyExec = vi.fn((bin: string, args: string[], opts: any, cb: any) => {
+      invocations.push({ bin, args });
+      return execFile(bin, args, opts, cb);
+    });
+    const spySpawn = vi.fn((bin: string, args: string[]) => {
+      invocations.push({ bin, args });
+      return makeFakeChild() as any;
+    });
+
+    const media = createFfmpegMedia({
+      ffmpegPath: "/bin/ffmpeg",
+      ffprobePath: "/bin/ffprobe",
+      execFile: spyExec as any,
+      spawn: spySpawn as any,
+    });
+
+    await media.probe("/videos/clip.mkv");
+    await media.extractSubtitle("/videos/clip.mkv", 3);
+    await (media as any).cover("/music/track.flac");
+    const h = media.stream("/videos/clip.mkv", {
+      start: 5,
+      plan: { mode: "remux", container: "mp4", video: "copy", audio: "aac" },
+    });
+    h.kill();
+
+    expect(invocations.length).toBe(4);
+    for (const { bin, args } of invocations) {
+      const inputIdx = args.indexOf("-i");
+      expect(inputIdx, `${bin} invocation missing -i`).toBeGreaterThan(-1);
+      const formatWlIdx = args.indexOf("-format_whitelist");
+      const protoWlIdx = args.indexOf("-protocol_whitelist");
+      expect(formatWlIdx, `${bin} missing -format_whitelist`).toBeGreaterThanOrEqual(0);
+      expect(formatWlIdx, `${bin} -format_whitelist must precede -i`).toBeLessThan(inputIdx);
+      expect(args[formatWlIdx + 1]).toBe(EXPECTED_FORMAT_WHITELIST);
+      expect(protoWlIdx, `${bin} missing -protocol_whitelist`).toBeGreaterThanOrEqual(0);
+      expect(protoWlIdx, `${bin} -protocol_whitelist must precede -i`).toBeLessThan(inputIdx);
+      expect(args[protoWlIdx + 1]).toBe("file,pipe");
+    }
   });
 });
 

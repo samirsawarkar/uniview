@@ -32,6 +32,7 @@ export interface MediaInfo {
   audioTracks: { id: number; label: string }[];
   stats: Record<string, string>;
   cover?: string;
+  planMode?: "direct" | "remux" | "transcode" | "unsupported";
 }
 
 export interface MediaServices {
