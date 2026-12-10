@@ -1,0 +1,106 @@
+/* EPUB reader chrome. Chapter text lives inside each sandboxed frame and is styled by chapterHtml. */
+.epub-viewer .epub-select {
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 6px;
+  max-width: 110px;
+}
+.epub-viewer .epub-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.epub-note {
+  flex: none;
+  padding: 6px 12px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+/* The phone TOC lays over the reading area, not over a wrapping toolbar. */
+.epub-viewer .epub-body {
+  position: relative;
+}
+@media (max-width: 760px) {
+  .epub-viewer .epub-toc {
+    top: 0;
+  }
+}
+.epub-drm {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 32px;
+  text-align: center;
+  color: var(--fg-2);
+  background: var(--bg);
+}
+.epub-drm strong {
+  color: var(--fg);
+  font-size: 18px;
+}
+.epub-cover {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 40px;
+  padding: 32px;
+  background: var(--stage);
+}
+.epub-cover-art {
+  max-width: min(340px, 44%);
+  max-height: 70vh;
+  object-fit: contain;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+}
+.epub-cover-meta {
+  max-width: 380px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.epub-cover-meta h1 {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.2;
+}
+.epub-cover-meta p {
+  margin: 0;
+  color: var(--fg-2);
+  font-size: 15px;
+}
+.epub-cover-meta .primary {
+  align-self: flex-start;
+}
+@media (max-width: 760px) {
+  .epub-viewer .epub-title {
+    display: none;
+  }
+  .epub-cover {
+    flex-direction: column;
+    gap: 20px;
+    padding: 20px;
+  }
+  .epub-cover-art {
+    max-width: 70%;
+    max-height: 50vh;
+  }
+  .epub-cover-meta {
+    text-align: center;
+  }
+  .epub-cover-meta .primary {
+    align-self: center;
+  }
+}
