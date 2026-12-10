@@ -1,9 +1,12 @@
 import { _electron as electron, expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
 const FX = join(process.cwd(), "fixtures", "generated");
+const FFMPEG = join(process.cwd(), "vendor", "ffmpeg", "win-x64", "ffmpeg.exe");
 
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
   const app = await electron.launch({ args: [".", join(FX, "deck.pptx"), join(FX, "tone.wav")], cwd: process.cwd() });
@@ -111,5 +114,137 @@ test("clicking Share with phone on Home opens the Sharing panel with turn-on and
     await expect(page.locator('[data-testid="pair-device"]')).toBeVisible();
   } finally {
     await app.close();
+  }
+});
+
+function makeMediaTempDir(prefix: string): string {
+  const base = join(process.cwd(), "test-results");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, prefix));
+}
+
+test("opens a generated MKV (h264 + AC3 + embedded SRT), plays via remux and shows subtitle", async () => {
+  const dir = makeMediaTempDir("mkv-remux-");
+  try {
+    const srtPath = join(dir, "sub.srt");
+    const mkvPath = join(dir, "sample.mkv");
+    writeFileSync(srtPath, "1\n00:00:00,000 --> 00:00:04,000\nHello Remux Subtitle\n", "utf8");
+    execFileSync(FFMPEG, [
+      "-y",
+      "-f", "lavfi", "-i", "testsrc=duration=3:size=320x240:rate=25",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+      "-i", srtPath,
+      "-c:v", "libopenh264", "-pix_fmt", "yuv420p",
+      "-c:a", "ac3",
+      "-c:s", "srt",
+      mkvPath,
+    ], { stdio: "pipe", windowsHide: true });
+
+    const app = await electron.launch({ args: [".", mkvPath], cwd: process.cwd() });
+    try {
+      const page = await app.firstWindow();
+      await expect(page.locator(".tab", { hasText: "sample.mkv" })).toBeVisible({ timeout: 20_000 });
+      const video = page.locator(".tab-panel:not([hidden]) [data-testid=video]");
+      await expect(video).toBeVisible({ timeout: 20_000 });
+
+      await expect.poll(
+        () => video.evaluate((v: HTMLVideoElement) => v.currentSrc),
+        { timeout: 20_000 }
+      ).toMatch(/^uniview-media:\/\/[0-9a-f]{32}\//);
+
+      await expect.poll(
+        () => video.evaluate((v: HTMLVideoElement) => v.videoWidth),
+        { timeout: 20_000 }
+      ).toBe(320);
+
+      // Enable captions with C and verify embedded SRT cue is shown
+      await expect(page.locator(".ytp-cc-btn")).toBeVisible();
+      await page.keyboard.press("c");
+      await expect(page.locator(".ytp-captions")).toContainText("Hello Remux Subtitle", { timeout: 10_000 });
+    } finally {
+      await app.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("opens an MP4 in a folder with 3 numbered clips and Shift+N goes to the next in the same tab", async () => {
+  const dir = makeMediaTempDir("playlist-");
+  try {
+    for (const name of ["clip1.mp4", "clip2.mp4", "clip3.mp4"]) {
+      execFileSync(FFMPEG, [
+        "-y",
+        "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10",
+        "-c:v", "libopenh264", "-pix_fmt", "yuv420p",
+        join(dir, name),
+      ], { stdio: "pipe", windowsHide: true });
+    }
+
+    const app = await electron.launch({ args: [".", join(dir, "clip1.mp4")], cwd: process.cwd() });
+    try {
+      const page = await app.firstWindow();
+      await expect(page.locator(".tab")).toHaveCount(1, { timeout: 20_000 });
+      await expect(page.locator(".tab", { hasText: "clip1.mp4" })).toBeVisible();
+      const video = page.locator(".tab-panel:not([hidden]) [data-testid=video]");
+      await expect(video).toBeVisible();
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.duration), { timeout: 10_000 }).toBeGreaterThan(0.5);
+
+      // Wait for playlist to load (Next button appears once siblings resolve)
+      await expect(page.locator('[aria-label="Next"]')).toBeVisible({ timeout: 10_000 });
+
+      await page.keyboard.press("Shift+N");
+      await expect(page.locator(".tab")).toHaveCount(1);
+      await expect(page.locator(".tab", { hasText: "clip2.mp4" })).toBeVisible({ timeout: 10_000 });
+    } finally {
+      await app.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("shows resume toast after reopening a video from a saved mid-playback position", async () => {
+  const dir = makeMediaTempDir("resume-");
+  const profileDir = join(dir, "profile");
+  const videoPath = join(dir, "long.mp4");
+  try {
+    execFileSync(FFMPEG, [
+      "-y",
+      "-f", "lavfi", "-i", "color=c=blue:duration=30:size=160x120:rate=5",
+      "-c:v", "libopenh264", "-pix_fmt", "yuv420p",
+      videoPath,
+    ], { stdio: "pipe", windowsHide: true });
+
+    const env = { ...process.env, UNIVIEW_USER_DATA: profileDir };
+
+    // First session: seek to 40% (12s), play briefly, then pause so resume position is saved
+    const app1 = await electron.launch({ args: [".", videoPath], cwd: process.cwd(), env });
+    try {
+      const page = await app1.firstWindow();
+      const video = page.locator(".tab-panel:not([hidden]) [data-testid=video]");
+      await expect(video).toBeVisible({ timeout: 20_000 });
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.duration), { timeout: 10_000 }).toBeGreaterThan(25);
+
+      await page.keyboard.press("4");
+      await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 5_000 }).toBeGreaterThanOrEqual(11);
+      await page.keyboard.press("Space");
+      await page.keyboard.press("Space");
+    } finally {
+      await app1.close();
+    }
+
+    // Second session: reopen the same file with the same profile and verify resume toast
+    const app2 = await electron.launch({ args: [".", videoPath], cwd: process.cwd(), env });
+    try {
+      const page = await app2.firstWindow();
+      const toast = page.locator(".ytp-resume-toast");
+      await expect(toast).toBeVisible({ timeout: 20_000 });
+      await expect(toast).toContainText(/Resumed from 0:1[1-9]/);
+    } finally {
+      await app2.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

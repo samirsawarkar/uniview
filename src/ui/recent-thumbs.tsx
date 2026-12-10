@@ -42,7 +42,7 @@ export function recentThumbKey(
 }
 
 export async function captureRecentThumb(
-  bridge: Pick<ShellBridge, "thumbnail">,
+  bridge: Pick<ShellBridge, "thumbnail" | "fileIcon">,
   source: FileSource,
   detectionKind: FormatKind | undefined,
 ): Promise<void> {
@@ -60,6 +60,14 @@ export async function captureRecentThumb(
       if (blob) {
         await storeThumb(key, blob);
         notifyStored(key);
+        return;
+      }
+      if (typeof bridge.fileIcon === "function") {
+        const iconBlob = await bridge.fileIcon(source, "large");
+        if (iconBlob) {
+          await storeThumb(key, iconBlob);
+          notifyStored(key);
+        }
       }
       return;
     }
@@ -110,7 +118,7 @@ export async function loadRecentThumb(
   return cachedThumb(key);
 }
 
-export function RecentThumb({ recent }: { recent: Pick<Recent, "name" | "path" | "size" | "remote"> }) {
+export function RecentThumb({ recent }: { recent: Pick<Recent, "name" | "path" | "size" | "remote" | "icon"> }) {
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const key = recentThumbKey(recent);
 
@@ -172,6 +180,10 @@ export function RecentThumb({ recent }: { recent: Pick<Recent, "name" | "path" |
 
   if (thumbUrl) {
     return <img className="recent-thumb" src={thumbUrl} alt="" />;
+  }
+
+  if (recent.icon && !recent.remote) {
+    return <img className="recent-thumb" src={recent.icon} alt="" />;
   }
 
   const kind = detect(recent.name, new Uint8Array(0)).kind;

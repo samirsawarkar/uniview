@@ -3,6 +3,10 @@ import type {
   RemoteTransport,
   ShareApi,
   ShellBridge,
+  MediaBridge,
+  MediaBridgeInfo,
+  MediaBridgeSubtitleTrack,
+  MediaBridgeStreamInfo,
   AgentSessionInfo,
   EnrolledClientInfo,
   AgentActivityEntry,
@@ -110,6 +114,15 @@ export interface ElectronApi {
   newWindow?(): void;
   tabClosed?(scopeId: string): void;
   thumbnail(token: string, size: number, scopeId?: string): Promise<Uint8Array | null>;
+  fileIcon?(token: string, size?: "small" | "normal" | "large", scopeId?: string): Promise<Uint8Array | null>;
+  media?: {
+    info(token: string, scopeId?: string, caps?: Record<string, boolean>): Promise<MediaBridgeInfo | null>;
+    siblings(token: string): Promise<GrantedFile[]>;
+    subtitles(token: string): Promise<MediaBridgeSubtitleTrack[]>;
+    subtitleEmbedded(token: string, index: number, scopeId?: string): Promise<string | null>;
+    stream(token: string, opts: { start?: number; audioIndex?: number; caps: Record<string, boolean>; scopeId?: string }): Promise<MediaBridgeStreamInfo | null>;
+    pickSubtitle(): Promise<{ label: string; text: string } | null>;
+  };
   share: ShareApi;
   remotePost(host: string, port: number, path: string, body: Uint8Array, type: string, timeoutMs?: number): Promise<{ status: number; body: Uint8Array }>;
   review?: ReviewApi;
@@ -228,6 +241,48 @@ export function toSource(f: GrantedFile, ownsScope = true): FileSource {
 
 export function createElectronBridge(): ShellBridge {
   const remoteTransport: RemoteTransport = (host, port, path, body, type, opts) => api().remotePost(host, port, path, body, type, opts?.timeoutMs);
+  const mediaApi = api().media;
+  const media: MediaBridge | undefined = mediaApi
+    ? {
+        info: async (source, caps) => {
+          if (source.remote) return null;
+          const token = tokens.get(source);
+          if (!token) return null;
+          return mediaApi.info(token, scopeIdOf(source), caps);
+        },
+        siblings: async (source) => {
+          if (source.remote || scopeIdOf(source)) return [];
+          const token = tokens.get(source);
+          if (!token) return [];
+          const list = await mediaApi.siblings(token);
+          return list.map((f) => toSource(f));
+        },
+        subtitles: async (source) => {
+          if (source.remote) return [];
+          const token = tokens.get(source);
+          if (!token) return [];
+          return mediaApi.subtitles(token);
+        },
+        loadSubtitleBytes: async (track) => {
+          if (!track.token || typeof track.size !== "number") return new ArrayBuffer(0);
+          return api().readRange(track.token, 0, Math.min(track.size, 20 * 1024 * 1024 + 1));
+        },
+        loadEmbeddedSubtitle: async (source, index) => {
+          if (source.remote) return null;
+          const token = tokens.get(source);
+          if (!token) return null;
+          return mediaApi.subtitleEmbedded(token, index, scopeIdOf(source));
+        },
+        pickSubtitle: () => mediaApi.pickSubtitle(),
+        stream: async (source, opts) => {
+          if (source.remote) return null;
+          const token = tokens.get(source);
+          if (!token) return null;
+          return mediaApi.stream(token, { ...opts, scopeId: scopeIdOf(source) });
+        },
+      }
+    : undefined;
+
   return {
     kind: "electron",
     remoteTransport,
@@ -241,6 +296,15 @@ export function createElectronBridge(): ShellBridge {
       const png = await api().thumbnail(token, size, scopeId).catch(() => null);
       return png ? new Blob([png as BlobPart], { type: "image/png" }) : null;
     },
+    fileIcon: async (source, size = "normal") => {
+      if (source.remote) return null;
+      const token = tokens.get(source);
+      if (!token || !api().fileIcon) return null;
+      const scopeId = scopeIdOf(source);
+      const png = await api().fileIcon!(token, size, scopeId).catch(() => null);
+      return png ? new Blob([png as BlobPart], { type: "image/png" }) : null;
+    },
+    media,
     pickFiles: async () => (await api().pickFiles()).map((f) => toSource(f)),
     openPath: async (path) => toSource(await api().openPath(path)),
     onExternalOpen: (cb) => api().onOpenFiles((files) => cb(files.map((f) => toSource(f)))),

@@ -25,6 +25,49 @@ export interface FileSource {
   reopen?(): Promise<FileSource>;
 }
 
+export interface MediaBridgeInfo {
+  duration?: number;
+  chapters: { start: number; end: number; title: string }[];
+  audioTracks: { id: number; label: string }[];
+  subtitleTracks?: { index: number; label: string; language?: string }[];
+  stats: Record<string, string>;
+  cover?: string;
+  planMode?: "direct" | "remux" | "transcode" | "unsupported";
+}
+
+export interface MediaBridgeSubtitleTrack {
+  id: string;
+  label: string;
+  language?: string;
+  kind: "sidecar" | "embedded";
+  token?: string;
+  name?: string;
+  size?: number;
+}
+
+export interface MediaBridgeStreamOpts {
+  start?: number;
+  audioIndex?: number;
+  caps: Record<string, boolean>;
+}
+
+export interface MediaBridgeStreamInfo {
+  url: string;
+  startOffset: number;
+  duration: number;
+  mode: "remux" | "transcode";
+}
+
+export interface MediaBridge {
+  info(source: FileSource, caps?: Record<string, boolean>): Promise<MediaBridgeInfo | null>;
+  siblings(source: FileSource): Promise<FileSource[]>;
+  subtitles(source: FileSource): Promise<MediaBridgeSubtitleTrack[]>;
+  loadSubtitleBytes(track: MediaBridgeSubtitleTrack): Promise<ArrayBuffer>;
+  loadEmbeddedSubtitle(source: FileSource, index: number): Promise<string | null>;
+  pickSubtitle(): Promise<{ label: string; text: string } | null>;
+  stream(source: FileSource, opts: MediaBridgeStreamOpts): Promise<MediaBridgeStreamInfo | null>;
+}
+
 export interface ShellBridge {
   kind: "web" | "electron" | "capacitor";
   pickFiles(): Promise<FileSource[]>;
@@ -34,6 +77,10 @@ export interface ShellBridge {
   revealInFolder?(source: FileSource): void;
   /** An OS thumbnail for a local file, when the platform has a thumbnailer. */
   thumbnail?(source: FileSource, size: number): Promise<Blob | null>;
+  /** Real OS file icon as PNG bytes, when the shell can provide one. */
+  fileIcon?(source: FileSource, size?: "small" | "normal" | "large"): Promise<Blob | null>;
+  /** Native media capabilities (ffprobe, ffmpeg streaming, siblings, subtitles). */
+  media?: MediaBridge;
   /** LAN transport to another computer's sharing service; absent where remote browsing is unavailable. */
   remoteTransport?: RemoteTransport;
   /** Sharing this computer with paired devices (desktop only). */

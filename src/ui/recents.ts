@@ -12,6 +12,7 @@ export interface Recent {
   size: number;
   openedAt: number;
   remote?: RemoteRef;
+  icon?: string;
 }
 
 const KEY = "uniview.recents.v1";
@@ -55,9 +56,27 @@ const same = (
 };
 
 export function rememberRecent(entry: Omit<Recent, "openedAt">): Recent[] {
-  const list = [{ ...entry, openedAt: Date.now() }, ...read().filter((r) => !same(r, entry))].slice(0, MAX);
+  const existing = read();
+  const prev = existing.find((r) => same(r, entry));
+  const icon = entry.icon ?? prev?.icon;
+  const nextEntry: Recent = icon ? { ...entry, icon, openedAt: Date.now() } : { ...entry, openedAt: Date.now() };
+  const list = [nextEntry, ...existing.filter((r) => !same(r, entry))].slice(0, MAX);
   write(list);
   return list;
+}
+
+export function updateRecentIcon(path: string, icon: string): Recent[] {
+  const existing = read();
+  let changed = false;
+  const next = existing.map((r) => {
+    if (!r.remote && r.path === path && r.icon !== icon) {
+      changed = true;
+      return { ...r, icon };
+    }
+    return r;
+  });
+  if (changed) write(next);
+  return next.sort((a, b) => b.openedAt - a.openedAt);
 }
 
 export function forgetRecent(entry: Recent): Recent[] {
