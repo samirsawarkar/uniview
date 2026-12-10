@@ -1,0 +1,378 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { strToU8, zipSync } from "fflate";
+import DocxViewer from "../../src/viewers/DocxViewer";
+import LegacyOfficeViewer from "../../src/viewers/LegacyOfficeViewer";
+import {
+  activeHeadingIndex,
+  collectOutline,
+  countWords,
+  headingLevelOf,
+  headingLevelsFromDoc,
+  visiblePage,
+} from "../../src/viewers/docx/layout";
+import type { Detection, FileSource } from "../../src/core/types";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+if (typeof globalThis.requestAnimationFrame === "undefined") {
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => setTimeout(() => cb(0), 0)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) => clearTimeout(id)) as unknown as typeof cancelAnimationFrame;
+}
+
+const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+
+function makeDocx(body: string): Uint8Array {
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS}><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
+  return zipSync({
+    "[Content_Types].xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    ),
+    "_rels/.rels": strToU8(
+      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+    ),
+    "word/document.xml": strToU8(documentXml),
+  });
+}
+
+const RICH_DOC = makeDocx(`
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Project Charter</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">UniView opens every file offline.</w:t></w:r></w:p>
+<w:p><w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:t xml:space="preserve">Added text </w:t></w:r></w:ins><w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Removed text</w:delText></w:r></w:del></w:p>
+<w:p><w:r><w:br w:type="page"/></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Second Page</w:t></w:r></w:p>
+<w:p><w:r><w:t>The end.</w:t></w:r></w:p>`);
+
+function makeSource(bytes: Uint8Array, name = "doc.docx"): FileSource {
+  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  return {
+    id: name,
+    name,
+    size: bytes.byteLength,
+    readAll: async () => buffer.slice(0),
+    readRange: async (start, end) => buffer.slice(start, end),
+    url: async () => "blob:test",
+    release: () => {},
+  };
+}
+
+const DOCX: Detection = { kind: "docx", label: "Word document", ext: "docx", by: "extension" };
+const LEGACY: Detection = { kind: "legacy-office", label: "Word 97–2003 document", ext: "doc", by: "extension" };
+
+function mount(element: React.ReactElement) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  let root: Root;
+  act(() => {
+    root = createRoot(container);
+    root.render(element);
+  });
+  return {
+    container,
+    rerender(next: React.ReactElement) {
+      act(() => root.render(next));
+    },
+    unmount() {
+      act(() => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+async function waitFor(check: () => boolean, label = "condition", timeout = 3000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${label}`);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
+function key(target: EventTarget, init: KeyboardEventInit): void {
+  act(() => {
+    target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  });
+}
+
+function type(input: HTMLInputElement, value: string): void {
+  act(() => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    setter?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function rect(top: number, bottom: number, width = 600, height = bottom - top): DOMRect {
+  return { top, bottom, left: 0, right: width, width, height, x: 0, y: top, toJSON() {} } as DOMRect;
+}
+
+describe("docx layout helpers", () => {
+  it("recognises heading classes and outline levels from the parsed document", () => {
+    const heading = document.createElement("p");
+    heading.className = "docx_heading1";
+    expect(headingLevelOf(heading)).toBe(1);
+
+    const second = document.createElement("p");
+    second.className = "docx_heading-3";
+    expect(headingLevelOf(second)).toBe(3);
+
+    const custom = document.createElement("p");
+    custom.className = "docx_myheading";
+    const levels = headingLevelsFromDoc({
+      stylesPart: { styles: [{ id: "MyHeading", name: "My Heading", paragraphProps: { outlineLevel: 1 } }] },
+    });
+    expect(levels.get("myheading")).toBe(2);
+    expect(headingLevelOf(custom, levels)).toBe(2);
+    expect(headingLevelOf(document.createElement("p"))).toBeNull();
+  });
+
+  it("collects outline items in order, skips empty headings, and assigns anchor ids", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p class="docx_heading1">One</p><p>Body</p><p class="docx_heading2"> Two </p><p class="docx_heading2"></p>';
+    const items = collectOutline(root);
+    expect(items.map((i) => [i.level, i.text])).toEqual([
+      [1, "One"],
+      [2, "Two"],
+    ]);
+    expect(items[0]?.el.id).toBe("docx-h-0");
+    expect(items[1]?.el.id).toBe("docx-h-1");
+  });
+
+  it("picks the page with the most visible height and the last heading above the viewport", () => {
+    expect(visiblePage([rect(-700, 92), rect(92, 884)], { top: 100, bottom: 800 })).toBe(1);
+    expect(visiblePage([rect(100, 500), rect(500, 900)], { top: 0, bottom: 600 })).toBe(0);
+    expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 320)).toBe(1);
+    expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 0)).toBe(0);
+  });
+
+  it("counts words and characters", () => {
+    expect(countWords("  one two\nthree  ")).toEqual({ words: 3, chars: 17 });
+    expect(countWords("")).toEqual({ words: 0, chars: 0 });
+  });
+});
+
+describe("DocxViewer", () => {
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  async function renderDocx(active = true) {
+    const onReady = vi.fn();
+    const view = mount(<DocxViewer source={makeSource(RICH_DOC)} detection={DOCX} onReady={onReady} onOpen={() => {}} active={active} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "docx sections");
+    return { view, onReady };
+  }
+
+  it("renders the document with a heading outline, page count and text statistics", async () => {
+    const { view, onReady } = await renderDocx();
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+    expect(body.textContent).toContain("Project Charter");
+    expect(view.container.textContent).toContain("Page 1 of 2");
+    expect(view.container.textContent).toMatch(/\d+ words/);
+    await waitFor(() => onReady.mock.calls.length > 0, "onReady");
+
+    const navButton = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Navigation");
+    expect(navButton).toBeTruthy();
+    act(() => navButton!.click());
+
+    const nav = view.container.querySelector('nav[aria-label="Headings"]')!;
+    const entries = [...nav.querySelectorAll("button")];
+    expect(entries.map((b) => b.textContent)).toEqual(["Project Charter", "Second Page"]);
+    expect(entries[0]?.style.paddingLeft).toBe("0px");
+    expect(entries[1]?.style.paddingLeft).toBe("12px");
+
+    const headingEl = body.querySelector(".docx_heading2") as HTMLElement;
+    headingEl.scrollIntoView = vi.fn();
+    act(() => (nav.querySelectorAll("button")[1] as HTMLButtonElement).click());
+    expect(headingEl.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+    view.unmount();
+  });
+
+  it("finds text with Ctrl+F, counts hits, steps with Enter and clears with Escape", async () => {
+    const { view } = await renderDocx();
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+
+    key(window, { key: "f", ctrlKey: true });
+    const input = view.container.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+
+    type(input, "e");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+    const marks = body.querySelectorAll("mark.uv-find-hit");
+    expect(marks.length).toBeGreaterThan(1);
+    expect(view.container.textContent).toContain(`1 of ${marks.length}`);
+    expect(marks[0]?.classList.contains("uv-find-current")).toBe(true);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(view.container.textContent).toContain(`2 of ${marks.length}`);
+    expect(marks[1]?.classList.contains("uv-find-current")).toBe(true);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));
+    });
+    expect(view.container.textContent).toContain(`1 of ${marks.length}`);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(view.container.querySelector('input[aria-label="Find"]')).toBeNull();
+    expect(body.querySelectorAll("mark.uv-find-hit")).toHaveLength(0);
+    view.unmount();
+  });
+
+  it("applies zoom presets and fit width", async () => {
+    const { view } = await renderDocx();
+    const body = view.container.querySelector('[data-testid="docx-body"]') as HTMLElement;
+    const select = view.container.querySelector('select[aria-label="Zoom"]') as HTMLSelectElement;
+    expect(select).toBeTruthy();
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setter?.call(select, "2");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(parseFloat(body.style.zoom)).toBe(2);
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setter?.call(select, "1");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(parseFloat(body.style.zoom)).toBe(1);
+
+    const scroller = view.container.querySelector(".docx-scroll") as HTMLElement;
+    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 800 });
+    const section = body.querySelector("section.docx") as HTMLElement;
+    section.getBoundingClientRect = () => rect(0, 1000, 600, 1000);
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setter?.call(select, "fit-width");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(parseFloat(body.style.zoom)).toBeCloseTo(752 / 600, 3);
+    view.unmount();
+  });
+
+  it("scrolls by a page on PageDown/PageUp only while active", async () => {
+    const { view } = await renderDocx(true);
+    const scroller = view.container.querySelector(".docx-scroll") as HTMLElement;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+
+    key(window, { key: "PageDown" });
+    expect(scroller.scrollTop).toBe(450);
+    key(window, { key: "PageUp" });
+    expect(scroller.scrollTop).toBe(0);
+
+    view.rerender(<DocxViewer source={makeSource(RICH_DOC)} detection={DOCX} onReady={() => {}} onOpen={() => {}} active={false} />);
+    key(window, { key: "PageDown" });
+    expect(scroller.scrollTop).toBe(0);
+    view.unmount();
+  });
+
+  it("tracks the current page from scroll position", async () => {
+    const { view } = await renderDocx();
+    const scroller = view.container.querySelector(".docx-scroll") as HTMLElement;
+    const body = view.container.querySelector('[data-testid="docx-body"]') as HTMLElement;
+    const sections = [...body.querySelectorAll("section.docx")] as HTMLElement[];
+
+    scroller.getBoundingClientRect = () => rect(0, 700, 800, 700);
+    sections[0]!.getBoundingClientRect = () => rect(-650, 50);
+    sections[1]!.getBoundingClientRect = () => rect(50, 750);
+
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await waitFor(() => view.container.textContent!.includes("Page 2 of 2"), "page 2");
+    view.unmount();
+  });
+
+  it("shows tracked changes by default and hides them when markup is turned off", async () => {
+    const { view } = await renderDocx();
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+    expect(body.querySelector("ins")?.textContent).toContain("Added text");
+    expect(body.querySelector("del")?.textContent).toContain("Removed text");
+
+    const markup = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Markup") as HTMLButtonElement;
+    expect(markup.getAttribute("aria-pressed")).toBe("true");
+    act(() => markup.click());
+
+    await waitFor(() => !view.container.querySelector('[data-testid="docx-body"] del') && body.textContent!.includes("Added text"), "markup re-render");
+    expect(body.textContent).toContain("Added text");
+    expect(body.textContent).not.toContain("Removed text");
+    const nextMarkup = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Markup") as HTMLButtonElement;
+    expect(nextMarkup.getAttribute("aria-pressed")).toBe("false");
+    view.unmount();
+  });
+
+  it("prints with Ctrl+P only while active", async () => {
+    const print = vi.fn();
+    vi.stubGlobal("print", print);
+    const { view } = await renderDocx(true);
+    key(window, { key: "p", ctrlKey: true });
+    expect(print).toHaveBeenCalledTimes(1);
+
+    view.rerender(<DocxViewer source={makeSource(RICH_DOC)} detection={DOCX} onReady={() => {}} onOpen={() => {}} active={false} />);
+    key(window, { key: "p", ctrlKey: true });
+    expect(print).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+});
+
+describe("LegacyOfficeViewer", () => {
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn();
+  });
+
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+    document.body.innerHTML = "";
+  });
+
+  it("recovers text and finds inside it with Ctrl+F", async () => {
+    const text = "This legacy document has findable words and more findable words.";
+    const bytes = new Uint8Array((text.length + 1) * 2);
+    for (let i = 0; i < text.length; i += 1) {
+      bytes[i * 2] = text.charCodeAt(i) & 0xff;
+      bytes[i * 2 + 1] = text.charCodeAt(i) >> 8;
+    }
+
+    const view = mount(
+      <LegacyOfficeViewer source={makeSource(bytes, "old.doc")} detection={LEGACY} onReady={() => {}} onOpen={() => {}} active={true} />,
+    );
+    await waitFor(() => !!view.container.querySelector('[data-testid="legacy-text"]'), "legacy text");
+
+    key(window, { key: "f", ctrlKey: true });
+    const input = view.container.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+    expect(input).toBeTruthy();
+    type(input, "findable");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+    expect(view.container.textContent).toContain("1 of 2");
+    expect(view.container.querySelectorAll("mark.uv-find-hit")).toHaveLength(2);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(view.container.querySelectorAll("mark.uv-find-hit")).toHaveLength(0);
+    view.unmount();
+  });
+});

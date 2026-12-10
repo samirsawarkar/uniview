@@ -1,0 +1,159 @@
+.docx-viewer .docx-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.docx-viewer .docx-nav {
+  flex: none;
+  width: 230px;
+  overflow: auto;
+  padding: 6px;
+  background: var(--bg);
+  border-right: 1px solid var(--line);
+}
+
+.docx-viewer .docx-nav button {
+  display: block;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.docx-viewer .docx-nav button:hover {
+  background: var(--bg-2);
+}
+
+.docx-viewer .docx-nav button.active {
+  background: var(--bg-3);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.docx-viewer .docx-zoom {
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 3px 4px;
+}
+
+.docx-viewer .docx-page {
+  color: var(--fg-2);
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.docx-viewer .docx-stats {
+  white-space: nowrap;
+}
+
+.docx-viewer [data-docx-heading] {
+  scroll-margin-top: 8px;
+}
+
+/* Tracked changes, as Word shows them in All Markup. */
+.docx-viewer ins {
+  text-decoration: underline;
+  color: #1a7f37;
+}
+
+.docx-viewer del {
+  text-decoration: line-through;
+  color: #b91c1c;
+}
+
+.docx-viewer .docx-comment-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  margin: 0 2px;
+  padding: 0 2px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 9px;
+  line-height: 1;
+  vertical-align: super;
+  cursor: help;
+}
+
+.docx-viewer .docx-comment-popover {
+  color: #111827;
+}
+
+@media print {
+  /* The app shell is a fixed-height viewport; let the document paginate instead. */
+  html,
+  body,
+  #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  .app {
+    display: block !important;
+    height: auto !important;
+  }
+
+  .chrome {
+    display: none !important;
+  }
+
+  .content {
+    position: static !important;
+    flex: none !important;
+  }
+
+  .tab-panel:not([hidden]) {
+    position: static !important;
+    display: block !important;
+  }
+
+  .docx-viewer .toolbar,
+  .docx-viewer .docx-nav,
+  .docx-viewer .uv-find-bar {
+    display: none !important;
+  }
+
+  .docx-viewer .docx-main {
+    display: block;
+  }
+
+  .docx-viewer .docx-scroll {
+    overflow: visible !important;
+    background: #fff;
+  }
+
+  .docx-viewer .docx-scroll .docx-wrapper {
+    padding: 0 !important;
+  }
+
+  .docx-viewer .docx-scroll .docx-wrapper > section.docx {
+    box-shadow: none !important;
+    margin: 0 !important;
+    break-after: page;
+  }
+
+  .docx-viewer .docx-scroll .docx-wrapper > section.docx:last-child {
+    break-after: auto;
+  }
+
+  .docx-viewer [data-testid="docx-body"] {
+    zoom: 1 !important;
+  }
+}

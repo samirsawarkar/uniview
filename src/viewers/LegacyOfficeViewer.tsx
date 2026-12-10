@@ -1,4 +1,7 @@
+import { useRef } from "react";
 import { readAllChecked, Loading, Spacer, Toolbar, useLoad, useReady } from "./common";
+import { FindBar } from "./find/FindBar";
+import { useDomFind } from "./docx/use-dom-find";
 import type { ViewerProps } from "./types";
 
 /** Pull readable runs of UTF-16LE and ASCII text out of a binary compound file. */
@@ -19,8 +22,10 @@ export function extractStrings(bytes: Uint8Array, min = 5): string[] {
   return out.filter((s) => /[a-z]{3}/i.test(s) && !/^(Root Entry|WordDocument|PowerPoint Document|SummaryInformation|DocumentSummaryInformation|Current User|Pictures|Data|1Table|0Table|CompObj|ObjectPool)$/.test(s));
 }
 
-export default function LegacyOfficeViewer({ source, detection, onReady }: ViewerProps) {
+export default function LegacyOfficeViewer({ source, detection, onReady, active = true }: ViewerProps) {
   const text = useLoad(async (signal) => extractStrings(new Uint8Array(await readAllChecked(source, signal, 128 * 1024 * 1024))).join("\n\n"), [source]);
+  const article = useRef<HTMLElement>(null);
+  const find = useDomFind(article, active);
   useReady(text !== undefined, onReady);
   if (text === undefined) return <Loading />;
   return (
@@ -34,8 +39,17 @@ export default function LegacyOfficeViewer({ source, detection, onReady }: Viewe
         For a full view, re-save it as .docx or .pptx.
       </div>
       <div className="scroll">
-        <article className="prose plain" data-testid="legacy-text">{text || "No readable text was found in this file."}</article>
+        <article ref={article} className="prose plain" data-testid="legacy-text">{text || "No readable text was found in this file."}</article>
       </div>
+      <FindBar
+        open={find.open}
+        total={find.total}
+        index={find.index}
+        onQuery={find.onQuery}
+        onNext={find.next}
+        onPrev={find.prev}
+        onClose={find.close}
+      />
     </div>
   );
 }
