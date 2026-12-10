@@ -133,8 +133,8 @@ export default function MediaViewer({
   const progressRef = useRef<HTMLDivElement | null>(null);
 
   const [ready, setReady] = useState(false);
-  const [errorInfo, setErrorInfo] = useState<{ message: string; decoderNote: boolean } | null>(null);
-  const [streamInfo, setStreamInfo] = useState<StreamInfo | null>(null);
+  const [errorState, setErrorState] = useState<{ source: FileSource; error: { message: string; decoderNote: boolean } } | null>(null);
+  const [streamState, setStreamState] = useState<{ source: FileSource; stream: StreamInfo } | null>(null);
   const [paused, setPaused] = useState(true);
   const [buffering, setBuffering] = useState(false);
   const [rawTime, setRawTime] = useState(0);
@@ -154,9 +154,23 @@ export default function MediaViewer({
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
 
-  const [info, setInfo] = useState<MediaInfo | null>(null);
+  const [infoState, setInfoState] = useState<{ source: FileSource; info: MediaInfo | null } | null>(null);
   const [playlist, setPlaylist] = useState<FileSource[]>([]);
   const [activeAudioTrack, setActiveAudioTrack] = useState<number | undefined>(undefined);
+
+  const info = infoState?.source === source ? infoState.info : null;
+  const infoResolved = infoState?.source === source;
+  const streamInfo = streamState?.source === source ? streamState.stream : null;
+  const errorInfo = errorState?.source === source ? errorState.error : null;
+
+  const setStreamInfo = useCallback(
+    (s: StreamInfo | null) => setStreamState(s ? { source, stream: s } : null),
+    [source],
+  );
+  const setErrorInfo = useCallback(
+    (err: { message: string; decoderNote: boolean } | null) => setErrorState(err ? { source, error: err } : null),
+    [source],
+  );
 
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menuPanel, setMenuPanel] = useState<MenuPanel>("closed");
@@ -224,14 +238,36 @@ export default function MediaViewer({
   useEffect(() => {
     let cancelled = false;
     resumeCheckedRef.current = false;
-    setStreamInfo(null);
-    setErrorInfo(null);
+    setReady(false);
+    setRawTime(0);
+    setRawDuration(0);
+    setBufferedEnd(0);
+    setActiveAudioTrack(undefined);
     setEnded(false);
     setUpNextCountdown(null);
 
-    services.info(source).then((res) => {
-      if (!cancelled) setInfo(res);
-    });
+    services
+      .info(source)
+      .then(async (res) => {
+        if (cancelled) return;
+        setInfoState({ source, info: res });
+        if (res?.planMode && res.planMode !== "direct") {
+          if (res.planMode === "unsupported" || !services.stream) {
+            if (res.planMode === "unsupported") setErrorState({ source, error: mediaErrorText(4) });
+            return;
+          }
+          const s = await services.stream(source, { start: 0, audioTrack: undefined });
+          if (cancelled) return;
+          if (s) {
+            setStreamState({ source, stream: s });
+          } else {
+            setErrorState({ source, error: mediaErrorText(4) });
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setInfoState({ source, info: null });
+      });
     services.subtitles(source).then((tracks) => {
       if (cancelled) return;
       setSubTracks(tracks);
@@ -539,7 +575,7 @@ export default function MediaViewer({
       }
     }
     setErrorInfo(mediaErrorText(code));
-  }, [services, streamInfo, source, activeAudioTrack]);
+  }, [services, streamInfo, source, activeAudioTrack, setStreamInfo, setErrorInfo]);
 
   const activeCue = useMemo(() => {
     if (!captionsOn) return null;
@@ -551,7 +587,12 @@ export default function MediaViewer({
     return chapters.find((c) => displayTime >= c.start && displayTime < c.end) ?? null;
   }, [info, displayTime]);
 
-  if (!directUrl && !streamInfo) return <Loading />;
+  const needsInitialStream = Boolean(
+    info?.planMode && info.planMode !== "direct" && (info.planMode === "unsupported" || services.stream),
+  );
+  if (!infoResolved || (!streamInfo && !errorInfo && (needsInitialStream || !directUrl))) {
+    return <Loading />;
+  }
 
   const playedPct = totalDuration > 0 ? clamp(((scrubFrac ?? (displayTime / totalDuration)) * 100), 0, 100) : 0;
   const bufferedPct = totalDuration > 0 ? clamp((bufferedEnd / totalDuration) * 100, 0, 100) : 0;

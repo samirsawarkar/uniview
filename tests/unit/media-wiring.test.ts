@@ -52,6 +52,136 @@ describe("main process media IPC wiring", () => {
     expect(mod.isAllowedRequestUrl("file:///C:/video.mp4")).toBe(false);
   });
 
+  it("defines uniview-media: in index.html CSP media-src only and does not patch index.html at runtime in main.mjs", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const html = fs.readFileSync(path.resolve(__dirname, "../../index.html"), "utf8");
+    const cspMatch = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/i);
+    expect(cspMatch).not.toBeNull();
+    const directives = Object.fromEntries(
+      cspMatch![1]!.split(";").map((part) => {
+        const trimmed = part.trim();
+        const space = trimmed.indexOf(" ");
+        return space < 0 ? [trimmed, ""] : [trimmed.slice(0, space), trimmed.slice(space + 1)];
+      })
+    );
+    expect(directives["media-src"]).toContain("uniview-media:");
+    for (const [dir, val] of Object.entries(directives)) {
+      if (dir !== "media-src") {
+        expect(val, `index.html ${dir} must not contain uniview-media:`).not.toContain("uniview-media:");
+      }
+    }
+
+    const mainSource = fs.readFileSync(path.resolve(__dirname, "../../electron/main.mjs"), "utf8");
+    expect(mainSource).not.toMatch(/child_process/);
+    expect(mainSource).not.toContain("extractCoverDataUrl");
+    expect(mainSource).not.toContain('.replace(\n        "media-src');
+    expect(mainSource).not.toContain("media-src 'self' blob: uniview-file:;");
+
+    const registrySource = fs.readFileSync(path.resolve(__dirname, "../../src/viewers/registry.ts"), "utf8");
+    expect(registrySource).not.toContain("remux-trigger");
+  });
+
+  it("refuses agent-scoped grants across media:info, media:stream, media:subtitles, media:siblings, and media:subtitle-embedded without invoking ffmpeg", async () => {
+    // @ts-expect-error plain ESM module without types
+    const { GrantStore } = await import("../../electron/lib/core.mjs");
+    // @ts-expect-error plain ESM module without types
+    const { createMediaControllers } = await import("../../electron/main.mjs");
+
+    const grants = new GrantStore();
+    const agentToken = "b".repeat(32);
+
+    const ffmpeg = {
+      probe: vi.fn(),
+      encoders: vi.fn(),
+      planPlayback: vi.fn(),
+      stream: vi.fn(),
+      extractSubtitle: vi.fn(),
+      cover: vi.fn(),
+      killAll: vi.fn(),
+    };
+    const mediaFiles = {
+      siblings: vi.fn(async () => [{ path: "C:\\agent\\secret.mkv", name: "secret.mkv", size: 100 }]),
+      sidecarSubtitles: vi.fn(async () => [{ path: "C:\\agent\\secret.srt", label: "English", language: "en" }]),
+    };
+
+    const ctrl = createMediaControllers({
+      grants,
+      appAgents: {
+        getGrant: (t: string, scope?: string) =>
+          t === agentToken && (!scope || scope === "scope-1")
+            ? { token: agentToken, canonical: "C:\\agent\\secret.mkv", size: 500, handle: {} }
+            : undefined,
+      },
+      getFfmpeg: () => ffmpeg,
+      mediaFiles,
+      dialog: { showOpenDialog: vi.fn() },
+      BrowserWindow: { fromWebContents: () => ({ id: 1 }) },
+      fromApp: () => true,
+    });
+
+    const event = { sender: { id: 10 }, senderFrame: { url: "uniview://app/index.html" } };
+
+    expect(await ctrl.handlers["media:info"]!(event, agentToken, "scope-1", { h264: true })).toBeNull();
+    expect(await ctrl.handlers["media:info"]!(event, agentToken)).toBeNull();
+    expect(await ctrl.handlers["media:stream"]!(event, agentToken, { start: 0, scopeId: "scope-1", caps: { h264: true } })).toBeNull();
+    expect(await ctrl.handlers["media:stream"]!(event, agentToken, { start: 0, caps: { h264: true } })).toBeNull();
+    expect(await ctrl.handlers["media:subtitles"]!(event, agentToken)).toEqual([]);
+    expect(await ctrl.handlers["media:siblings"]!(event, agentToken)).toEqual([]);
+    expect(await ctrl.handlers["media:subtitle-embedded"]!(event, agentToken, 0, "scope-1")).toBeNull();
+
+    expect(ffmpeg.probe).not.toHaveBeenCalled();
+    expect(ffmpeg.stream).not.toHaveBeenCalled();
+    expect(ffmpeg.extractSubtitle).not.toHaveBeenCalled();
+    expect(ffmpeg.cover).not.toHaveBeenCalled();
+    expect(mediaFiles.siblings).not.toHaveBeenCalled();
+    expect(mediaFiles.sidecarSubtitles).not.toHaveBeenCalled();
+  });
+
+  it("extracts audio cover art via ffmpeg.cover() in media:info", async () => {
+    // @ts-expect-error plain ESM module without types
+    const { GrantStore } = await import("../../electron/lib/core.mjs");
+    // @ts-expect-error plain ESM module without types
+    const { createMediaControllers } = await import("../../electron/main.mjs");
+
+    const grants = new GrantStore();
+    const token = grants.grant("C:\\music\\song.flac", 1024);
+    const ffmpeg = {
+      probe: vi.fn(async () => ({
+        duration: 180,
+        formatName: "flac",
+        video: [],
+        audio: [{ index: 0, codec: "flac", channels: 2, default: true }],
+        subtitles: [],
+        chapters: [],
+        tags: { title: "Song" },
+        hasCover: true,
+      })),
+      encoders: vi.fn(async () => []),
+      planPlayback: vi.fn(() => ({ mode: "direct", container: "mp4", video: null, audio: "copy" })),
+      stream: vi.fn(),
+      extractSubtitle: vi.fn(),
+      cover: vi.fn(async () => ({ dataUrl: "data:image/jpeg;base64,/9j/4AAQ" })),
+      killAll: vi.fn(),
+    };
+
+    const ctrl = createMediaControllers({
+      grants,
+      appAgents: null,
+      getFfmpeg: () => ffmpeg,
+      mediaFiles: { siblings: vi.fn(), sidecarSubtitles: vi.fn() },
+      dialog: { showOpenDialog: vi.fn() },
+      BrowserWindow: { fromWebContents: () => ({ id: 1 }) },
+      fromApp: () => true,
+    });
+
+    const event = { sender: { id: 10 }, senderFrame: { url: "uniview://app/index.html" } };
+    const info = await ctrl.handlers["media:info"]!(event, token, undefined, { flac: true });
+    expect(ffmpeg.cover).toHaveBeenCalledWith("C:\\music\\song.flac");
+    expect(info?.cover).toBe("data:image/jpeg;base64,/9j/4AAQ");
+    expect(info?.planMode).toBe("direct");
+  });
+
   it("refuses unknown senders and unknown tokens across all media IPC handlers", async () => {
     // @ts-expect-error plain ESM module without types
     const { GrantStore } = await import("../../electron/lib/core.mjs");
@@ -332,6 +462,7 @@ describe("desktop-services MediaServices adapter", () => {
           chapters: [{ start: 0, end: 60, title: "Intro" }],
           audioTracks: [{ id: 1, label: "English · AC3" }],
           stats: { Video: "h264 1920x1080" },
+          planMode: "remux" as const,
         })),
         siblings: vi.fn(async () => [source, nextSource]),
         subtitles: vi.fn(async () => [
@@ -359,6 +490,7 @@ describe("desktop-services MediaServices adapter", () => {
       audioTracks: [{ id: 1, label: "English · AC3" }],
       stats: { Video: "h264 1920x1080" },
       cover: undefined,
+      planMode: "remux",
     });
 
     const tracks = await services.subtitles(source);

@@ -1,4 +1,4 @@
-import type { FileSource, MediaBridgeInfo, MediaBridgeSubtitleTrack, ShellBridge } from "../../core/types";
+import type { FileSource, MediaBridgeSubtitleTrack, ShellBridge } from "../../core/types";
 import { createResumeStore, type ResumeStore } from "../../core/media-resume";
 import { parseSubtitles } from "../../core/subtitles";
 import { noServices, type Cue, type MediaInfo, type MediaServices, type SubtitleTrack } from "./services";
@@ -75,23 +75,13 @@ export function createMediaServices(
   }
 
   const sidecarsBySource = new WeakMap<FileSource, Map<string, MediaBridgeSubtitleTrack>>();
-  const infoBySource = new WeakMap<FileSource, Promise<MediaBridgeInfo | null>>();
   let cachedCaps: Record<string, boolean> | null = null;
   const getCaps = () => (cachedCaps ??= detectPlaybackCaps(opts.isTypeSupported));
 
-  const getBridgeInfo = (source: FileSource): Promise<MediaBridgeInfo | null> => {
-    if (source.remote) return Promise.resolve(null);
-    let p = infoBySource.get(source);
-    if (!p) {
-      p = media.info(source, getCaps()).catch(() => null);
-      infoBySource.set(source, p);
-    }
-    return p;
-  };
-
   return {
     info: async (source): Promise<MediaInfo | null> => {
-      const res = await getBridgeInfo(source);
+      if (source.remote) return null;
+      const res = await media.info(source, getCaps()).catch(() => null);
       if (!res) return null;
       return {
         duration: res.duration,
@@ -99,6 +89,7 @@ export function createMediaServices(
         audioTracks: res.audioTracks ?? [],
         stats: res.stats ?? {},
         cover: res.cover,
+        planMode: res.planMode,
       };
     },
 
@@ -161,9 +152,5 @@ export function createMediaServices(
     },
 
     reveal,
-    needsStream: async (source: FileSource): Promise<boolean> => {
-      const res = await getBridgeInfo(source);
-      return Boolean(res?.planMode && res.planMode !== "direct");
-    },
-  } as MediaServices & { needsStream?: (source: FileSource) => Promise<boolean> };
+  };
 }

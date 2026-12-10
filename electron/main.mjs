@@ -1,6 +1,5 @@
 // UniView desktop shell. Serves the shared web UI from uniview://app/ and granted files from uniview-file://.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, nativeImage } from "electron";
-import { execFile as nodeExecFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { open, readFile, stat } from "node:fs/promises";
@@ -24,7 +23,6 @@ const here = dirname(fileURLToPath(import.meta.url));
 const DIST = join(here, "..", "dist");
 const MAX_READ = 512 * 1024 * 1024;
 const MAX_SUBTITLE_BYTES = 20 * 1024 * 1024;
-const MAX_COVER_DATA_URL_BYTES = 512 * 1024;
 const PER_FILE_ICON_EXTS = new Set([".exe", ".lnk", ".ico", ".url"]);
 const ICON_SIZES = new Set(["small", "normal", "large"]);
 export const CSP =
@@ -132,23 +130,11 @@ async function serveApp(request) {
   try {
     const s = await stat(file);
     if (!s.isFile()) return new Response("Not found", { status: 404 });
-    let body;
-    let length = s.size;
-    if (file === indexPath) {
-      const html = (await readFile(file, "utf8")).replace(
-        "media-src 'self' blob: uniview-file:;",
-        "media-src 'self' blob: uniview-file: uniview-media:;"
-      );
-      body = Buffer.from(html, "utf8");
-      length = body.byteLength;
-    } else {
-      body = Readable.toWeb(createReadStream(file));
-    }
-    return new Response(body, {
+    return new Response(Readable.toWeb(createReadStream(file)), {
       status: 200,
       headers: {
         "Content-Type": contentType(file),
-        "Content-Length": String(length),
+        "Content-Length": String(s.size),
         "Content-Security-Policy": CSP,
         "X-Content-Type-Options": "nosniff",
       },
@@ -278,47 +264,6 @@ function sanitizeCaps(raw) {
   };
 }
 
-function extractCoverDataUrl(ffmpegPath, filePath) {
-  if (!ffmpegPath) return Promise.resolve(undefined);
-  const absPath = resolve(filePath);
-  const args = [
-    "-nostdin",
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-protocol_whitelist",
-    "file,pipe",
-    "-i",
-    `file:${absPath}`,
-    "-an",
-    "-sn",
-    "-dn",
-    "-map",
-    "0:v:0",
-    "-frames:v",
-    "1",
-    "-vf",
-    "scale='min(512,iw)':-2",
-    "-c:v",
-    "mjpeg",
-    "-f",
-    "image2pipe",
-    "pipe:1",
-  ];
-  return new Promise((resolvePromise) => {
-    nodeExecFile(
-      ffmpegPath,
-      args,
-      { encoding: "buffer", maxBuffer: MAX_COVER_DATA_URL_BYTES, timeout: 10_000, windowsHide: true, shell: false },
-      (err, stdout) => {
-        if (err || !stdout || stdout.length === 0) return resolvePromise(undefined);
-        const url = `data:image/jpeg;base64,${Buffer.from(stdout).toString("base64")}`;
-        resolvePromise(url.length <= MAX_COVER_DATA_URL_BYTES ? url : undefined);
-      }
-    );
-  });
-}
-
 export function createMediaControllers({
   grants,
   appAgents,
@@ -329,10 +274,6 @@ export function createMediaControllers({
   fromApp: checkApp = fromApp,
   statFile = stat,
   readFileBytes = readFile,
-  extractCover = (filePath) => {
-    const bins = resolveFfmpegBins();
-    return bins ? extractCoverDataUrl(bins.ffmpegPath, filePath) : Promise.resolve(undefined);
-  },
 }) {
   const streams = new Map();
 
@@ -340,12 +281,12 @@ export function createMediaControllers({
     if (typeof token !== "string" || !token) return null;
     if (scopeId) {
       const agentEntry = appAgents?.getGrant?.(token, String(scopeId));
-      return agentEntry && agentEntry.handle ? { path: agentEntry.canonical, isAgent: true } : null;
+      return agentEntry && agentEntry.handle ? { isAgent: true } : null;
     }
     const entry = grants.get(token);
-    if (entry && !entry.handle) return { path: entry.path, isAgent: false };
+    if (entry) return entry.handle ? { isAgent: true } : { path: entry.path, isAgent: false };
     const agentEntry = appAgents?.getGrant?.(token);
-    if (agentEntry && agentEntry.handle) return { path: agentEntry.canonical, isAgent: true };
+    if (agentEntry && agentEntry.handle) return { isAgent: true };
     return null;
   }
 
@@ -386,6 +327,7 @@ export function createMediaControllers({
     "media:info": wrap(async (_e, token, scopeId, caps) => {
       const resolved = resolveGranted(token, scopeId);
       if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
       const ffmpeg = resolveFfmpeg();
       if (!ffmpeg) return null;
       const probe = await ffmpeg.probe(resolved.path);
@@ -412,7 +354,11 @@ export function createMediaControllers({
       if (probe.tags?.artist) stats.Artist = probe.tags.artist;
       if (probe.tags?.album) stats.Album = probe.tags.album;
 
-      const cover = probe.hasCover && probe.video.length === 0 ? await extractCover(resolved.path) : undefined;
+      let cover;
+      if (probe.hasCover && probe.video.length === 0 && typeof ffmpeg.cover === "function") {
+        const cov = await ffmpeg.cover(resolved.path);
+        if (cov && "dataUrl" in cov) cover = cov.dataUrl;
+      }
 
       return {
         duration: probe.duration || undefined,
@@ -443,26 +389,25 @@ export function createMediaControllers({
     "media:subtitles": wrap(async (_e, token) => {
       const resolved = resolveGranted(token);
       if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return [];
       const out = [];
-      if (!resolved.isAgent) {
-        const sidecars = await mediaFiles.sidecarSubtitles(resolved.path);
-        for (const s of sidecars) {
-          try {
-            const st = await statFile(s.path);
-            if (!st.isFile()) continue;
-            const subToken = grants.grant(s.path, st.size);
-            out.push({
-              id: `sidecar:${subToken}`,
-              token: subToken,
-              name: basename(s.path),
-              size: st.size,
-              label: s.label,
-              language: s.language,
-              kind: "sidecar",
-            });
-          } catch {
-            // skip unreadable sidecars
-          }
+      const sidecars = await mediaFiles.sidecarSubtitles(resolved.path);
+      for (const s of sidecars) {
+        try {
+          const st = await statFile(s.path);
+          if (!st.isFile()) continue;
+          const subToken = grants.grant(s.path, st.size);
+          out.push({
+            id: `sidecar:${subToken}`,
+            token: subToken,
+            name: basename(s.path),
+            size: st.size,
+            label: s.label,
+            language: s.language,
+            kind: "sidecar",
+          });
+        } catch {
+          // skip unreadable sidecars
         }
       }
       const ffmpeg = resolveFfmpeg();
@@ -486,6 +431,7 @@ export function createMediaControllers({
     "media:subtitle-embedded": wrap(async (_e, token, index, scopeId) => {
       const resolved = resolveGranted(token, scopeId);
       if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
       if (!Number.isInteger(index) || index < 0) throw new Error("Invalid subtitle index");
       const ffmpeg = resolveFfmpeg();
       if (!ffmpeg) return null;
@@ -496,6 +442,7 @@ export function createMediaControllers({
     "media:stream": wrap(async (event, token, opts) => {
       const resolved = resolveGranted(token, opts?.scopeId);
       if (!resolved) throw new Error("Request refused: unknown token");
+      if (resolved.isAgent) return null;
       const ffmpeg = resolveFfmpeg();
       if (!ffmpeg) return null;
       const probe = await ffmpeg.probe(resolved.path);

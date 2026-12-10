@@ -18,8 +18,12 @@ test("desktop shell opens argv files, streams media and blocks the network", asy
 
     // Media plays from uniview-file:// with HTTP range support instead of loading the whole file.
     await page.locator(".tab", { hasText: "tone.wav" }).click();
-    const audio = page.locator(".tab-panel:not([hidden]) [data-testid=audio]");
-    await expect(audio).toBeVisible();
+    const audioPanel = page.locator(".tab-panel:not([hidden])");
+    await expect(audioPanel.locator(".ytp-audio-shell")).toBeVisible();
+    await expect(audioPanel.locator(".ytp-controls")).toBeVisible();
+    await expect(audioPanel.locator('.ytp-controls [aria-label="Play"]')).toBeVisible();
+    const audio = audioPanel.locator("[data-testid=audio]");
+    await expect(audio).toBeAttached();
     await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.duration), { timeout: 10_000 }).toBeGreaterThan(0.9);
     expect(await audio.evaluate((a: HTMLAudioElement) => a.currentSrc)).toMatch(/^uniview-file:\/\/[0-9a-f]{32}\//);
 
