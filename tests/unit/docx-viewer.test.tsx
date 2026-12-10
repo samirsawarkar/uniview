@@ -6,7 +6,6 @@ import { strToU8, zipSync } from "fflate";
 import DocxViewer from "../../src/viewers/DocxViewer";
 import LegacyOfficeViewer from "../../src/viewers/LegacyOfficeViewer";
 import {
-  activeHeadingIndex,
   collectOutline,
   countWords,
   headingLevelOf,
@@ -72,6 +71,14 @@ function makePictureDocx(): Uint8Array {
     "word/media/image2.wmf": new Uint8Array([4, 5, 6]),
   });
 }
+
+const SPLIT_MATCH_DOC = makeDocx(
+  `<w:p><w:r><w:t>Hel</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>lo</w:t></w:r></w:p>`,
+);
+
+const SPLIT_MATCH_TWICE_DOC = makeDocx(
+  `<w:p><w:r><w:t>Hel</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>lo</w:t></w:r><w:r><w:t xml:space="preserve"> hello</w:t></w:r></w:p>`,
+);
 
 const RICH_DOC = makeDocx(`
 <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Project Charter</w:t></w:r></w:p>
@@ -177,11 +184,9 @@ describe("docx layout helpers", () => {
     expect(items[1]?.el.id).toBe("docx-h-1");
   });
 
-  it("picks the page with the most visible height and the last heading above the viewport", () => {
+  it("picks the page with the most visible height", () => {
     expect(visiblePage([rect(-700, 92), rect(92, 884)], { top: 100, bottom: 800 })).toBe(1);
     expect(visiblePage([rect(100, 500), rect(500, 900)], { top: 0, bottom: 600 })).toBe(0);
-    expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 320)).toBe(1);
-    expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 0)).toBe(0);
   });
 
   it("finds cached offsets with a binary search", () => {
@@ -276,6 +281,62 @@ describe("DocxViewer", () => {
     });
     expect(view.container.querySelector('input[aria-label="Find"]')).toBeNull();
     expect(body.querySelectorAll("mark.uv-find-hit")).toHaveLength(0);
+    view.unmount();
+  });
+
+  it("counts a match split across inline runs once and keeps Enter on the complete match", async () => {
+    const view = mount(<DocxViewer source={makeSource(SPLIT_MATCH_DOC, "split.docx")} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "split match sections");
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+
+    key(window, { key: "f", ctrlKey: true });
+    const input = view.container.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+    type(input, "hello");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+
+    const marks = [...body.querySelectorAll<HTMLElement>("mark.uv-find-hit")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["Hel", "lo"]);
+    expect(marks.every((mark) => mark.dataset.hit === "0")).toBe(true);
+    expect(view.container.textContent).toContain("1 of 1");
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(view.container.textContent).toContain("1 of 1");
+    expect(marks.every((mark) => mark.classList.contains("uv-find-current"))).toBe(true);
+    view.unmount();
+  });
+
+  it("highlights every segment of the current match when stepping between hits", async () => {
+    const view = mount(<DocxViewer source={makeSource(SPLIT_MATCH_TWICE_DOC, "split-twice.docx")} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "split twice sections");
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+
+    key(window, { key: "f", ctrlKey: true });
+    const input = view.container.querySelector('input[aria-label="Find"]') as HTMLInputElement;
+    type(input, "hello");
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 220));
+    });
+
+    const marks = [...body.querySelectorAll<HTMLElement>("mark.uv-find-hit")];
+    expect(marks).toHaveLength(3);
+    expect(view.container.textContent).toContain("1 of 2");
+    expect(marks.filter((mark) => mark.classList.contains("uv-find-current"))).toHaveLength(2);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(view.container.textContent).toContain("2 of 2");
+    expect(marks.filter((mark) => mark.classList.contains("uv-find-current"))).toEqual([marks[2]]);
+
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true }));
+    });
+    expect(view.container.textContent).toContain("1 of 2");
+    expect(marks.filter((mark) => mark.classList.contains("uv-find-current"))).toEqual([marks[0], marks[1]]);
     view.unmount();
   });
 
@@ -431,6 +492,41 @@ describe("DocxViewer", () => {
     const markup = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Markup") as HTMLButtonElement;
     act(() => markup.click());
     await waitFor(() => !view.container.querySelector(".docx-comment-ref"), "comments hidden");
+    view.unmount();
+  });
+
+  it("lets keyboard users open and close comments from the marker", async () => {
+    const view = mount(<DocxViewer source={makeSource(makeCommentDocx(), "comments.docx")} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "comment doc sections");
+    const marker = view.container.querySelector<HTMLElement>(".docx-comment-ref")!;
+
+    expect(marker.tabIndex).toBe(0);
+    expect(marker.getAttribute("role")).toBe("button");
+    expect(marker.getAttribute("aria-label")).toBe("Comment by Ada Lovelace");
+    expect(marker.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => marker.focus());
+    expect(marker.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      marker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(marker.getAttribute("aria-expanded")).toBe("false");
+
+    act(() => {
+      marker.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(marker.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      marker.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }));
+    });
+    expect(marker.getAttribute("aria-expanded")).toBe("true");
+
+    act(() => {
+      marker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(marker.getAttribute("aria-expanded")).toBe("false");
     view.unmount();
   });
 

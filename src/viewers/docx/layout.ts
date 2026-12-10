@@ -95,14 +95,6 @@ export function visiblePage(bounds: Bounds[], viewport: Bounds): number {
   return best;
 }
 
-/** Index of the last heading whose top edge has passed the top of the viewport. */
-export function activeHeadingIndex(bounds: Bounds[], viewportTop: number): number {
-  return lastIndexAtMost(
-    bounds.map((b) => b.top),
-    viewportTop + 8,
-  );
-}
-
 /**
  * Bounds of `elements` relative to a scroller's content origin, measured in one pass.
  * Call only when layout changed (render, resize, zoom); scrolling must reuse the result.

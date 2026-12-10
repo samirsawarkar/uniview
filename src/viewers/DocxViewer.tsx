@@ -6,6 +6,7 @@ import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./c
 import { FindBar } from "./find/FindBar";
 import { metafileToPng } from "./metafile";
 import { useZoomGestures } from "./zoom-gestures";
+import { enhanceComments } from "./docx/comments";
 import { collectOutline, countWords, headingLevelsFromDoc, lastIndexAtMost, measureBounds, visiblePage, type Bounds, type OutlineItem, type TextStats } from "./docx/layout";
 import { useDomFind } from "./docx/use-dom-find";
 import type { ViewerProps } from "./types";
@@ -115,6 +116,7 @@ export default function DocxViewer({ source, onReady, active = true }: ViewerPro
         setPageCount(root.querySelectorAll("section.docx").length);
         setOutline(collectOutline(root, headingLevelsFromDoc(doc)));
         setStats(countWords(root.textContent ?? ""));
+        enhanceComments(root);
         void convertMetafiles(root, metafileUrls);
         setRendered(true);
         refreshFind();

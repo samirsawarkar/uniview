@@ -55,10 +55,11 @@ export function useDomFind(root: RefObject<HTMLElement | null>, active: boolean)
     if (!found || found.marks.length === 0) return;
     const from = current.current;
     const to = (from + direction + found.marks.length) % found.marks.length;
-    found.marks[from]?.classList.remove("uv-find-current");
-    const mark = found.marks[to];
-    mark?.classList.add("uv-find-current");
-    mark?.scrollIntoView({ block: "center" });
+    // A match can span inline elements; move the current highlight across all of its segments.
+    for (const mark of found.hitMarks[from] ?? []) mark.classList.remove("uv-find-current");
+    const group = found.hitMarks[to] ?? [];
+    for (const mark of group) mark.classList.add("uv-find-current");
+    group[0]?.scrollIntoView({ block: "center" });
     current.current = to;
     setIndex(to);
   }, []);
