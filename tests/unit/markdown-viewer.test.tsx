@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,9 +10,11 @@ import {
   githubSlug,
   loadDocState,
   pickActiveHeading,
+  resolveDocTheme,
   saveDocState,
   splitFrontMatter,
 } from "../../src/viewers/markdown/md-doc";
+import { setTheme } from "../../src/ui/theme";
 import type { Detection } from "../../src/core/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -77,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   document.body.innerHTML = "";
+  delete document.documentElement.dataset.theme;
 });
 
 describe("markdown helpers", () => {
@@ -143,13 +147,89 @@ describe("markdown helpers", () => {
     const { body, notes } = extractFootnotes(md);
 
     expect(notes).toEqual([
-      { id: "one", n: 1, text: "first *note*" },
-      { id: "two", n: 2, text: "second note" },
+      { id: "one", n: 1, text: "first *note*", backrefs: ["fnref-1", "fnref-1-2"] },
+      { id: "two", n: 2, text: "second note", backrefs: ["fnref-2"] },
     ]);
+    expect(body).toContain('href="#fn-one" id="fnref-1"');
+    expect(body).toContain('href="#fn-one" id="fnref-1-2"');
     expect(body).toContain('href="#fn-one"');
     expect(body).toContain('href="#fn-two"');
     expect(body).not.toContain("[^one]: first");
     expect(body).toContain("[^one]: not a definition inside a fence");
+  });
+
+  it("extractFootnotes keeps references inside code literal and gives every reference its own id", () => {
+    const md = [
+      "Alpha[^one] beta[^one] and `[^one]` stays literal[^one].",
+      "",
+      "```md",
+      "[^one] inside a fence",
+      "```",
+      "",
+      "[^one]: the note",
+    ].join("\n");
+    const { body, notes } = extractFootnotes(md);
+
+    expect(body).toContain("`[^one]` stays literal");
+    expect(body).toContain("[^one] inside a fence");
+    expect((body.match(/<sup class="md-fn-ref">/g) ?? []).length).toBe(3);
+    expect(body).toContain('id="fnref-1"');
+    expect(body).toContain('id="fnref-1-2"');
+    expect(body).toContain('id="fnref-1-3"');
+    expect(notes[0]?.backrefs).toEqual(["fnref-1", "fnref-1-2", "fnref-1-3"]);
+  });
+
+  it("splitFrontMatter keeps YAML lists, block scalars and indented continuations", () => {
+    const { entries } = splitFrontMatter(
+      [
+        "---",
+        "title: Release",
+        "tags:",
+        "  - alpha",
+        "  - beta",
+        "summary: |",
+        "  first line",
+        "  second line",
+        "note: >",
+        "  folded",
+        "  onto one line",
+        "draft:",
+        "  continued text",
+        "---",
+        "",
+        "# Body",
+      ].join("\n"),
+    );
+
+    expect(entries).toEqual([
+      { key: "title", value: "Release" },
+      { key: "tags", value: "alpha, beta" },
+      { key: "summary", value: "first line\nsecond line" },
+      { key: "note", value: "folded onto one line" },
+      { key: "draft", value: "continued text" },
+    ]);
+  });
+
+  it("splitFrontMatter hands back the raw block when it cannot be parsed", () => {
+    const result = splitFrontMatter("---\nnot yaml at all\n---\n\n# Body\n");
+
+    expect(result.entries).toEqual([]);
+    expect(result.raw).toContain("not yaml at all");
+    expect(result.body.trim()).toBe("# Body");
+  });
+
+  it("resolveDocTheme follows the app theme, and only falls back to the OS for system", () => {
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }),
+      configurable: true,
+      writable: true,
+    });
+    document.documentElement.dataset.theme = "light";
+    expect(resolveDocTheme()).toBe("light");
+    document.documentElement.dataset.theme = "dark";
+    expect(resolveDocTheme()).toBe("dark");
+    document.documentElement.dataset.theme = "system";
+    expect(resolveDocTheme()).toBe("dark");
   });
 
   it("loadDocState/saveDocState round-trip per key", () => {
@@ -232,6 +312,47 @@ describe("MarkdownViewer", () => {
     view.unmount();
   });
 
+  it("keeps the enclosing h1-h3 section active when reading under an h4", async () => {
+    const view = await renderViewer("# Top\n\n## Middle\n\n### Small\n\n#### Deep\n\nbody\n");
+    const article = view.article()!;
+    const tops: Record<string, number> = { top: 0, middle: 100, small: 200, deep: 300 };
+    for (const [id, top] of Object.entries(tops)) {
+      Object.defineProperty(article.querySelector(`#${id}`)!, "offsetTop", { value: top, configurable: true });
+    }
+    const scroll = view.container.querySelector<HTMLElement>(".md-body .scroll")!;
+    scroll.scrollTop = 260;
+    await act(async () => {
+      scroll.dispatchEvent(new Event("scroll"));
+    });
+
+    expect(view.container.querySelector(".md-outline a.active")?.textContent).toBe("Small");
+    view.unmount();
+  });
+
+  it("finds text in Source mode too", async () => {
+    vi.useFakeTimers();
+    const view = await renderViewer("# Find\n\nneedle here\n");
+    const sourceButton = Array.from(view.container.querySelectorAll("button")).find((b) => b.textContent === "Source")!;
+    await act(async () => {
+      sourceButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+    });
+    const input = view.container.querySelector<HTMLInputElement>(".uv-find-input");
+    expect(input).not.toBeNull();
+
+    typeInto(input!, "needle");
+    act(() => {
+      vi.advanceTimersByTime(250);
+    });
+
+    expect(view.container.querySelectorAll(".code mark.uv-find-hit").length).toBe(1);
+    expect(view.container.querySelector(".uv-find-count")?.textContent).toBe("1 of 1");
+    view.unmount();
+  });
+
   it("finds rendered text with the shared FindBar (count, current hit, next)", async () => {
     vi.useFakeTimers();
     const view = await renderViewer("# Find\n\nneedle here and needle there\n");
@@ -286,11 +407,71 @@ describe("MarkdownViewer", () => {
     view.unmount();
   });
 
+  it("shows the raw front matter block when it cannot be parsed", async () => {
+    const view = await renderViewer("---\njust plain words\n---\n\n# Body\n");
+
+    expect(view.container.querySelector(".md-frontmatter-raw")?.textContent).toContain("just plain words");
+    view.unmount();
+  });
+
+  it("takes code colours from the app theme, not the OS, and follows theme changes", async () => {
+    Object.defineProperty(window, "matchMedia", {
+      value: (query: string) => ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} }),
+      configurable: true,
+      writable: true,
+    });
+    // OS says dark, the user picked Light in the app.
+    setTheme("light");
+    const view = await renderViewer("```ts\nconst a = 1;\n```\n");
+    const body = view.container.querySelector(".md-body");
+
+    expect(body?.getAttribute("data-hljs")).toBe("light");
+    await act(async () => setTheme("dark"));
+    expect(body?.getAttribute("data-hljs")).toBe("dark");
+    view.unmount();
+  });
+
+  it("renders one backlink per reference so repeats return to their own reference", async () => {
+    const view = await renderViewer("A[^n] B[^n] C[^n]\n\n[^n]: note\n");
+    const article = view.article()!;
+
+    expect(Array.from(article.querySelectorAll(".md-fn-ref a")).map((a) => a.id)).toEqual([
+      "fnref-1",
+      "fnref-1-2",
+      "fnref-1-3",
+    ]);
+    expect(Array.from(article.querySelectorAll(".md-footnotes a.md-fn-back")).map((a) => a.getAttribute("href"))).toEqual([
+      "#fnref-1",
+      "#fnref-1-2",
+      "#fnref-1-3",
+    ]);
+    view.unmount();
+  });
+
+  it("keys the highlight.js palette off that attribute instead of the OS preference", () => {
+    const css = readFileSync("src/viewers/markdown/markdown.css", "utf8");
+
+    expect(css).toContain('[data-hljs="light"] .hljs-keyword');
+    expect(css).toContain('[data-hljs="dark"] .hljs-keyword');
+    expect(css).not.toContain("prefers-color-scheme");
+  });
+
+  it("shows YAML lists and block scalars in the front matter table", async () => {
+    const view = await renderViewer("---\ntags:\n  - alpha\n  - beta\ndesc: |\n  one\n  two\n---\n\n# Body\n");
+
+    expect(Array.from(view.container.querySelectorAll(".md-frontmatter td")).map((td) => td.textContent)).toEqual([
+      "alpha, beta",
+      "one\ntwo",
+    ]);
+    view.unmount();
+  });
+
   it("renders footnotes with a reference and a backlink", async () => {
-    const view = await renderViewer("Text[^1]\n\n[^1]: Footnote *body*\n");
+    const view = await renderViewer("Text[^1] and code `[^1]`\n\n[^1]: Footnote *body*\n");
     const article = view.article()!;
 
     expect(article.querySelector(".md-fn-ref a")?.textContent).toBe("1");
+    expect(article.querySelector("code")?.textContent).toBe("[^1]");
     const note = article.querySelector(".md-footnotes li");
     expect(note?.textContent).toContain("Footnote");
     expect(note?.querySelector("em")?.textContent).toBe("body");

@@ -18,6 +18,8 @@ export interface Footnote {
   id: string;
   n: number;
   text: string;
+  /** DOM ids of every reference, in reading order; one backlink each. */
+  backrefs: string[];
 }
 
 export interface MdDocState {
@@ -70,7 +72,7 @@ export function applyHeadingAnchors(root: HTMLElement): MdHeading[] {
   return headings;
 }
 
-/** The last heading at or above the reading line; used for the outline's active entry. */
+/** The last outline heading (h1-h3) at or above the reading line; deeper headings do not clear it. */
 export function pickActiveHeading(ids: string[], tops: number[], scrollTop: number, offset: number): string | null {
   if (ids.length === 0) return null;
   const line = scrollTop + offset;
@@ -89,20 +91,84 @@ function unquote(value: string): string {
   return /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
 }
 
-/** Move a leading `---` key/value block out of the markdown so it renders as a table, not an <hr>. */
-export function splitFrontMatter(text: string): { entries: FrontMatterEntry[]; body: string } {
+interface DraftEntry {
+  key: string;
+  parts: string[];
+  list: string[] | null;
+  mode: "plain" | "literal" | "folded";
+}
+
+/**
+ * Simple YAML for display: `key: value`, `- item` lists, `|` / `>` block scalars and indented
+ * continuations. Returns null when a line fits none of those, so the caller shows the block raw.
+ */
+function parseFrontMatter(block: string): FrontMatterEntry[] | null {
+  const entries: FrontMatterEntry[] = [];
+  let current: DraftEntry | null = null;
+  const flush = () => {
+    if (!current) return;
+    const joiner = current.mode === "literal" ? "\n" : " ";
+    entries.push({ key: current.key, value: current.list ? current.list.join(", ") : current.parts.join(joiner) });
+    current = null;
+  };
+
+  for (const line of block.split(/\r?\n/)) {
+    const pair = /^([A-Za-z0-9_.-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
+    if (pair) {
+      flush();
+      const rest = (pair[2] ?? "").trim();
+      const scalar = /^([|>])[+-]?$/.exec(rest);
+      current = {
+        key: pair[1] ?? "",
+        parts: [],
+        list: null,
+        mode: scalar ? (scalar[1] === "|" ? "literal" : "folded") : "plain",
+      };
+      if (rest && !scalar) current.parts.push(unquote(rest));
+      continue;
+    }
+    if (!line.trim()) {
+      if (current?.mode === "literal") current.parts.push("");
+      continue;
+    }
+    const item = /^[ \t]*-[ \t]+(.*)$/.exec(line);
+    if (item) {
+      if (!current) return null;
+      (current.list ??= []).push(unquote((item[1] ?? "").trim()));
+      continue;
+    }
+    if (/^[ \t]+\S/.test(line)) {
+      if (!current) return null;
+      const text = line.trim();
+      if (current.list?.length) current.list[current.list.length - 1] += ` ${text}`;
+      else current.parts.push(text);
+      continue;
+    }
+    return null;
+  }
+  flush();
+  return entries;
+}
+
+/**
+ * Move a leading `---` front matter block out of the markdown so it renders as a table, not an <hr>.
+ * When the block is not simple YAML it comes back as `raw` for the viewer to show verbatim.
+ */
+export function splitFrontMatter(text: string): { entries: FrontMatterEntry[]; raw?: string; body: string } {
   const match = FRONT_MATTER.exec(text);
   if (!match) return { entries: [], body: text };
-  const entries: FrontMatterEntry[] = [];
-  for (const line of (match[1] ?? "").split(/\r?\n/)) {
-    const pair = /^([A-Za-z0-9_.-]+)[ \t]*:[ \t]*(.*)$/.exec(line);
-    if (pair) entries.push({ key: pair[1] ?? "", value: unquote((pair[2] ?? "").trim()) });
-  }
-  if (entries.length === 0) return { entries: [], body: text };
-  return { entries, body: text.slice(match[0].length) };
+  const block = match[1] ?? "";
+  if (!block.trim()) return { entries: [], body: text };
+  const entries = parseFrontMatter(block);
+  const body = text.slice(match[0].length);
+  if (!entries || entries.length === 0) return { entries: [], raw: match[0].replace(/\r?\n$/, ""), body };
+  return { entries, body };
 }
 
 const FENCE_LINE = /^\s*(?:```|~~~)/;
+
+/** First alternative wins: a backtick span is swallowed before any reference inside it is seen. */
+const INLINE_CODE_OR_REF = /(`+)[\s\S]*?\1|\[\^([^\]\s]+)\]/g;
 
 /**
  * Turn `[^id]` references into numbered superscript links and drop their definitions.
@@ -128,7 +194,7 @@ export function extractFootnotes(text: string): { body: string; notes: Footnote[
   if (definitions.size === 0) return { body: text, notes: [] };
 
   const notes: Footnote[] = [];
-  const numbers = new Map<string, number>();
+  const byId = new Map<string, Footnote>();
   inFence = false;
   const body = kept
     .map((line) => {
@@ -137,17 +203,21 @@ export function extractFootnotes(text: string): { body: string; notes: Footnote[
         return line;
       }
       if (inFence) return line;
-      // ponytail: references inside inline code are rewritten too; only fenced blocks are exempt.
-      return line.replace(/\[\^([^\]\s]+)\]/g, (whole, id: string) => {
+      // A code span is matched as a whole by the first alternative, so `[^id]` inside it stays literal.
+      return line.replace(INLINE_CODE_OR_REF, (whole: string, ticks: string | undefined, id: string | undefined) => {
+        if (ticks || !id) return whole;
         const definition = definitions.get(id);
         if (definition === undefined) return whole;
-        let n = numbers.get(id);
-        if (n === undefined) {
-          n = notes.length + 1;
-          numbers.set(id, n);
-          notes.push({ id, n, text: definition });
+        let note = byId.get(id);
+        if (!note) {
+          note = { id, n: notes.length + 1, text: definition, backrefs: [] };
+          byId.set(id, note);
+          notes.push(note);
         }
-        return `<sup class="md-fn-ref"><a href="#fn-${id}" id="fnref-${id}">${n}</a></sup>`;
+        // Each reference gets its own id (fnref-1, fnref-1-2, ...) so every backlink lands on it.
+        const refId = note.backrefs.length === 0 ? `fnref-${note.n}` : `fnref-${note.n}-${note.backrefs.length + 1}`;
+        note.backrefs.push(refId);
+        return `<sup class="md-fn-ref"><a href="#fn-${id}" id="${refId}">${note.n}</a></sup>`;
       });
     })
     .join("\n");
@@ -170,6 +240,18 @@ function escapeHtml(text: string): string {
 const FENCE = /<pre><code(?: class="language-([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g;
 
 export type Highlighter = (code: string, language?: string) => string | null;
+
+export type DocTheme = "light" | "dark";
+
+/**
+ * Code colours come from the app theme (the root `data-theme` that src/ui/theme.ts sets), not from
+ * the OS; only the explicit "system" choice defers to the OS, the same way app.css variables do.
+ */
+export function resolveDocTheme(): DocTheme {
+  const theme = typeof document === "undefined" ? "light" : document.documentElement.dataset.theme;
+  if (theme === "light" || theme === "dark") return theme;
+  return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 /** Add a language label and a copy button to every fenced block, highlighting it with highlight.js. */
 export function enhanceFences(html: string, highlight: Highlighter): string {

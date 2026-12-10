@@ -17,8 +17,10 @@ import {
   loadDocState,
   pickActiveHeading,
   placeRelativeImages,
+  resolveDocTheme,
   saveDocState,
   splitFrontMatter,
+  type DocTheme,
   type Footnote,
   type MdDocState,
   type MdHeading,
@@ -41,11 +43,17 @@ const UNSAFE = /<(?:script|style|iframe|object|embed|form)\b|\son[a-z]+\s*=|\s(?
 function footnotesHtml(notes: Footnote[]): string {
   if (notes.length === 0) return "";
   const items = notes
-    .map(
-      (note) =>
-        `<li id="fn-${note.id}">${marked.parseInline(note.text) as string} ` +
-        `<a class="md-fn-back" href="#fnref-${note.id}" aria-label="Back to reference">↩</a></li>`,
-    )
+    .map((note) => {
+      // GitHub-style: one backlink per reference, numbered once a note is cited again.
+      const backs = note.backrefs
+        .map(
+          (ref, i) =>
+            `<a class="md-fn-back" href="#${ref}" aria-label="Back to reference ${i === 0 ? note.n : `${note.n}-${i + 1}`}">` +
+            `${i === 0 ? "↩" : `↩<sup>${i + 1}</sup>`}</a>`,
+        )
+        .join(" ");
+      return `<li id="fn-${note.id}">${marked.parseInline(note.text) as string} <span class="md-fn-backs">${backs}</span></li>`;
+    })
     .join("");
   return `<section class="md-footnotes" aria-label="Footnotes"><h2>Footnotes</h2><ol>${items}</ol></section>`;
 }
@@ -66,6 +74,7 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
   const [findOpts, setFindOpts] = useState({ caseSensitive: false, wholeWord: false });
   const [index, setIndex] = useState(0);
   const [total, setTotal] = useState<number | null>(null);
+  const [docTheme, setDocTheme] = useState<DocTheme>(resolveDocTheme);
 
   const articleRef = useRef<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -83,7 +92,7 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
     const html = DOMPurify.sanitize(raw, SANITIZE);
     // Only removed elements are worth a notice; dropped URI attributes are the normal offline path.
     const sanitised = UNSAFE.test(raw) || DOMPurify.removed.some((entry) => !("attribute" in entry));
-    return { html, entries: frontMatter.entries, sanitised };
+    return { html, entries: frontMatter.entries, raw: frontMatter.raw, sanitised };
   }, [text]);
 
   useReady(text !== undefined, onReady);
@@ -91,6 +100,20 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  // Follow the app theme (root data-theme) so code colours never drift to the OS preference.
+  useEffect(() => {
+    const sync = () => setDocTheme(resolveDocTheme());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    const media = globalThis.matchMedia?.("(prefers-color-scheme: dark)");
+    media?.addEventListener("change", sync);
+    return () => {
+      observer.disconnect();
+      media?.removeEventListener("change", sync);
+    };
+  }, []);
 
   useEffect(() => {
     const key = stateKey;
@@ -107,15 +130,17 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
     }
     const found = applyHeadingAnchors(article);
     decorateArticle(article);
-    setHeadings(found.filter((heading) => heading.level <= 3));
+    // The outline is h1-h3; tracking deeper headings would clear the active entry while reading them.
+    const outline = found.filter((heading) => heading.level <= 3);
+    setHeadings(outline);
     headingIndexRef.current = {
-      ids: found.map((heading) => heading.id),
-      tops: found.map((heading) => {
+      ids: outline.map((heading) => heading.id),
+      tops: outline.map((heading) => {
         const el = article.ownerDocument.getElementById(heading.id);
         return el && article.contains(el) ? el.offsetTop - article.offsetTop : 0;
       }),
     };
-    setActiveId(found[0]?.id ?? null);
+    setActiveId(outline[0]?.id ?? null);
   }, [doc, mode]);
 
   // Restore the width/scroll the file was left at.
@@ -145,13 +170,15 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
   }, []);
 
   // Find: re-highlight through the shared helper; it owns the <mark> wrapping and clearing.
+  // Preview searches the article, Source searches the code block's scroll box.
   useEffect(() => {
     const article = articleRef.current;
-    if (!article || mode !== "preview" || !findOpen || !query) {
-      setTotal(findOpen && mode === "preview" ? 0 : null);
+    const root = mode === "preview" ? article : containerRef.current;
+    if (!root || !findOpen || !query) {
+      setTotal(findOpen ? 0 : null);
       return;
     }
-    const result = highlightRanges(article, query, {
+    const result = highlightRanges(root, query, {
       caseSensitive: findOpts.caseSensitive,
       wholeWord: findOpts.wholeWord,
       currentIndex: index,
@@ -229,7 +256,7 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
         <button onClick={() => window.print()} disabled={mode !== "preview"}>Print</button>
         <Spacer />
       </Toolbar>
-      <div className="md-body">
+      <div className="md-body" data-hljs={docTheme}>
         {outlineVisible && (
           <aside className="md-outline" aria-label="Outline">
             <nav>
@@ -258,6 +285,11 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
                   Some embedded HTML was removed for safety.
                 </div>
               )}
+              {doc?.raw !== undefined && (
+                <pre className="md-frontmatter-raw" aria-label="Front matter (raw)">
+                  {doc.raw}
+                </pre>
+              )}
               {doc && doc.entries.length > 0 && (
                 <table className="md-frontmatter">
                   <tbody>
@@ -283,7 +315,7 @@ export default function MarkdownViewer({ source, onReady, active = true }: Viewe
           )}
         </ZoomWrapper>
         <FindBar
-          open={findOpen && mode === "preview"}
+          open={findOpen}
           total={total}
           index={shownIndex}
           onQuery={onQuery}

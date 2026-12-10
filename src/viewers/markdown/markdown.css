@@ -211,6 +211,115 @@ article.prose {
 
 .md-frontmatter td {
   padding: 2px 0;
+  white-space: pre-wrap;
+}
+
+/* A front matter block that is not simple YAML is shown verbatim rather than silently dropped. */
+.md-frontmatter-raw {
+  max-width: 780px;
+  margin: 16px auto 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font: 12.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
+
+/*
+ * Code colours follow the app theme, never the OS: theme.ts sets data-theme on the root and this
+ * block mirrors app.css's palettes under the data-hljs attribute the viewer derives from it.
+ * Specificity beats app.css's OS-preference media query hljs rules.
+ */
+.md-body[data-hljs="light"] .hljs-comment,
+.md-body[data-hljs="light"] .hljs-quote {
+  color: #6a737d;
+}
+
+.md-body[data-hljs="light"] .hljs-keyword,
+.md-body[data-hljs="light"] .hljs-selector-tag,
+.md-body[data-hljs="light"] .hljs-literal,
+.md-body[data-hljs="light"] .hljs-type,
+.md-body[data-hljs="light"] .hljs-built_in {
+  color: #d73a49;
+}
+
+.md-body[data-hljs="light"] .hljs-string,
+.md-body[data-hljs="light"] .hljs-attr,
+.md-body[data-hljs="light"] .hljs-template-tag,
+.md-body[data-hljs="light"] .hljs-addition {
+  color: #22863a;
+}
+
+.md-body[data-hljs="light"] .hljs-number,
+.md-body[data-hljs="light"] .hljs-symbol,
+.md-body[data-hljs="light"] .hljs-bullet,
+.md-body[data-hljs="light"] .hljs-meta {
+  color: #005cc5;
+}
+
+.md-body[data-hljs="light"] .hljs-title,
+.md-body[data-hljs="light"] .hljs-section,
+.md-body[data-hljs="light"] .hljs-name,
+.md-body[data-hljs="light"] .hljs-selector-id,
+.md-body[data-hljs="light"] .hljs-selector-class {
+  color: #6f42c1;
+}
+
+.md-body[data-hljs="light"] .hljs-variable,
+.md-body[data-hljs="light"] .hljs-params,
+.md-body[data-hljs="light"] .hljs-tag {
+  color: #e36209;
+}
+
+.md-body[data-hljs="light"] .hljs-deletion {
+  color: #b31d28;
+}
+
+.md-body[data-hljs="dark"] .hljs-comment,
+.md-body[data-hljs="dark"] .hljs-quote {
+  color: #8b949e;
+}
+
+.md-body[data-hljs="dark"] .hljs-keyword,
+.md-body[data-hljs="dark"] .hljs-selector-tag,
+.md-body[data-hljs="dark"] .hljs-literal,
+.md-body[data-hljs="dark"] .hljs-type,
+.md-body[data-hljs="dark"] .hljs-built_in {
+  color: #ff7b72;
+}
+
+.md-body[data-hljs="dark"] .hljs-string,
+.md-body[data-hljs="dark"] .hljs-attr,
+.md-body[data-hljs="dark"] .hljs-template-tag,
+.md-body[data-hljs="dark"] .hljs-addition {
+  color: #a5d6ff;
+}
+
+.md-body[data-hljs="dark"] .hljs-number,
+.md-body[data-hljs="dark"] .hljs-symbol,
+.md-body[data-hljs="dark"] .hljs-bullet,
+.md-body[data-hljs="dark"] .hljs-meta {
+  color: #79c0ff;
+}
+
+.md-body[data-hljs="dark"] .hljs-title,
+.md-body[data-hljs="dark"] .hljs-section,
+.md-body[data-hljs="dark"] .hljs-name,
+.md-body[data-hljs="dark"] .hljs-selector-id,
+.md-body[data-hljs="dark"] .hljs-selector-class {
+  color: #d2a8ff;
+}
+
+.md-body[data-hljs="dark"] .hljs-variable,
+.md-body[data-hljs="dark"] .hljs-params,
+.md-body[data-hljs="dark"] .hljs-tag {
+  color: #ffa657;
+}
+
+.md-body[data-hljs="dark"] .hljs-deletion {
+  color: #ffa198;
 }
 
 .md-sanitised {
@@ -253,6 +362,10 @@ article.prose {
 
 .md-fn-back {
   text-decoration: none;
+}
+
+.md-fn-backs sup {
+  font-size: 0.7em;
 }
 
 @media (max-width: 760px) {
