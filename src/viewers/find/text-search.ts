@@ -93,9 +93,12 @@ export function highlightRanges(
   root: HTMLElement,
   query: string,
   opts: HighlightOptions = {},
-): { marks: HTMLElement[]; clear(): void } {
+): { marks: HTMLElement[]; hitMarks: HTMLElement[][]; clear(): void } {
+  // marks has exactly one entry per hit (its first segment), so marks.length is the hit count.
+  // hitMarks[i] lists every segment of hit i when it spans inline elements.
   const marks: HTMLElement[] = [];
-  if (!query) return { marks, clear: () => {} };
+  const allMarks: HTMLElement[] = [];
+  if (!query) return { marks, hitMarks: [], clear: () => {} };
 
   const segments: TextSegment[] = [];
   const chunks: string[] = [];
@@ -138,7 +141,7 @@ export function highlightRanges(
   walk(root);
 
   const hits = findAll(chunks.join(''), query, opts);
-  if (hits.length === 0) return { marks, clear: () => {} };
+  if (hits.length === 0) return { marks, hitMarks: [], clear: () => {} };
 
   const hitMarks: HTMLElement[][] = Array.from({ length: hits.length }, () => []);
   let hitIdx = 0;
@@ -166,8 +169,9 @@ export function highlightRanges(
       const mark = document.createElement('mark');
       mark.className = 'uv-find-hit';
       mark.textContent = text.slice(localStart, localEnd);
+      mark.dataset.hit = String(i);
       frag.appendChild(mark);
-      marks.push(mark);
+      allMarks.push(mark);
       hitMarks[i]!.push(mark);
       cursor = localEnd;
 
@@ -185,6 +189,8 @@ export function highlightRanges(
     seg.node.parentNode?.replaceChild(frag, seg.node);
   }
 
+  for (const group of hitMarks) if (group[0]) marks.push(group[0]);
+
   const currentIdx = opts.currentIndex ?? 0;
   const currentHitMarks = hitMarks[currentIdx];
   if (currentHitMarks && currentHitMarks.length > 0) {
@@ -199,7 +205,7 @@ export function highlightRanges(
 
   const clear = () => {
     const parents = new Set<Node>();
-    for (const mark of marks) {
+    for (const mark of allMarks) {
       const parent = mark.parentNode;
       if (!parent) continue;
       parents.add(parent);
@@ -209,7 +215,8 @@ export function highlightRanges(
       parent.normalize();
     }
     marks.length = 0;
+    allMarks.length = 0;
   };
 
-  return { marks, clear };
+  return { marks, hitMarks, clear };
 }
