@@ -71,21 +71,10 @@ function xmlUnescape(text: string): string {
   });
 }
 
-function asciiIncludes(bytes: Uint8Array, text: string): boolean {
-  const n = text.length;
-  if (bytes.length < n) return false;
-  outer: for (let i = 0; i <= bytes.length - n; i++) {
-    for (let j = 0; j < n; j++) {
-      if (bytes[i + j] !== text.charCodeAt(j)) continue outer;
-    }
-    return true;
-  }
-  return false;
-}
-
 /**
  * SheetJS CE does not surface <pane>, so read each OOXML worksheet part's first
- * frozen pane. XML parts are only decoded when the bytes contain "<pane".
+ * frozen pane. Tags may carry a namespace prefix (e.g. <x:pane>), so match any
+ * prefix instead of pre-filtering on literal ASCII tag names.
  */
 function readFreezePanes(
   bytes: Uint8Array,
@@ -98,14 +87,14 @@ function readFreezePanes(
     if (!workbook || !rels) return undefined;
 
     const targets = new Map<string, string>();
-    for (const tag of rels.match(/<Relationship\b[^>]*>/g) ?? []) {
+    for (const tag of rels.match(/<(?:[\w.-]+:)?Relationship\b[^>]*>/g) ?? []) {
       const id = xmlAttr(tag, "Id");
       const target = xmlAttr(tag, "Target");
       if (id && target && xmlAttr(tag, "TargetMode") !== "External") targets.set(id, resolvePath("xl/workbook.xml", target));
     }
 
     const freeze = new Map<string, { rows: number; cols: number }>();
-    for (const tag of workbook.match(/<sheet\b[^>]*>/g) ?? []) {
+    for (const tag of workbook.match(/<(?:[\w.-]+:)?sheet\b[^>]*>/g) ?? []) {
       const rawName = xmlAttr(tag, "name");
       const relId = xmlAttr(tag, "r:id") ?? xmlAttr(tag, "id");
       if (!rawName || !relId) continue;
@@ -114,8 +103,8 @@ function readFreezePanes(
       const part = targets.get(relId);
       if (!part || !part.toLowerCase().endsWith(".xml")) continue;
       const xmlBytes = pkg.bytesOf(part);
-      if (!xmlBytes || !asciiIncludes(xmlBytes, "<pane")) continue;
-      const pane = /<\w*:?pane\b[^>]*>/i.exec(decodeText(xmlBytes));
+      if (!xmlBytes) continue;
+      const pane = /<(?:[\w.-]+:)?pane\b[^>]*>/i.exec(decodeText(xmlBytes));
       if (!pane) continue;
       const state = xmlAttr(pane[0], "state") ?? "";
       if (!/^frozen/i.test(state)) continue;

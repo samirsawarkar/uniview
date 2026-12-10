@@ -43,6 +43,8 @@ import "./sheet/sheet.css";
 const ROW_H = DEFAULT_ROW_H;
 const HEADER_H = 24;
 const ROWNUM_W = 56;
+const MAX_FROZEN_ROWS = 100;
+const MAX_FROZEN_COLS = 30;
 const MAX_FIND_MATCHES = 10_000;
 
 export interface Grid {
@@ -280,8 +282,16 @@ export function VirtualGrid({
 
   const totalW = colOffsets[grid.cols] ?? 0;
   const totalH = rowOffsets[grid.rows] ?? 0;
-  const freezeRows = Math.min(Math.max(0, grid.freeze?.rows ?? 0), grid.rows);
-  const freezeCols = Math.min(Math.max(0, grid.freeze?.cols ?? 0), grid.cols);
+  const declaredFreezeRows = Math.min(Math.max(0, grid.freeze?.rows ?? 0), grid.rows);
+  const declaredFreezeCols = Math.min(Math.max(0, grid.freeze?.cols ?? 0), grid.cols);
+  // Excel shows at most the visible part of a frozen pane; keep the pinned strips small too.
+  const fitFreeze = (h: number, w: number, scale: number) => ({
+    rows: Math.min(declaredFreezeRows, MAX_FROZEN_ROWS, firstOffsetAtOrAfter(rowOffsets, h / scale)),
+    cols: Math.min(declaredFreezeCols, MAX_FROZEN_COLS, firstOffsetAtOrAfter(colOffsets, w / scale)),
+  });
+  const fittedFreeze = fitFreeze(view.h, view.w, zoomRef.current || 1);
+  const freezeRows = fittedFreeze.rows;
+  const freezeCols = fittedFreeze.cols;
   const frozenTopH = rowOffsets[freezeRows] ?? 0;
   const frozenLeftW = colOffsets[freezeCols] ?? 0;
 
@@ -584,11 +594,16 @@ export function VirtualGrid({
         {(zoom) => {
           const scale = zoom || 1;
           zoomRef.current = scale;
+          const fit = fitFreeze(view.h, view.w, scale);
+          const frozenRows = fit.rows;
+          const frozenCols = fit.cols;
+          const frozenTop = rowOffsets[frozenRows] ?? 0;
+          const frozenLeft = colOffsets[frozenCols] ?? 0;
           const stickyTop = view.top / scale;
           const stickyLeft = view.left / scale;
-          const r0 = Math.max(0, offsetIndex(rowOffsets, stickyTop) - 5);
+          const r0 = Math.max(frozenRows, offsetIndex(rowOffsets, stickyTop) - 5);
           const r1 = Math.min(grid.rows, firstOffsetAtOrAfter(rowOffsets, stickyTop + view.h / scale) + 5);
-          const c0 = Math.max(0, offsetIndex(colOffsets, stickyLeft) - 2);
+          const c0 = Math.max(frozenCols, offsetIndex(colOffsets, stickyLeft) - 2);
           const c1 = Math.min(grid.cols, firstOffsetAtOrAfter(colOffsets, stickyLeft + view.w / scale) + 2);
           const colHeads: ReactElement[] = [];
           for (let c = c0; c < c1; c++) {
@@ -610,7 +625,7 @@ export function VirtualGrid({
             );
           }
           const frozenColHeads: ReactElement[] = [];
-          for (let c = 0; c < freezeCols; c++) {
+          for (let c = 0; c < frozenCols; c++) {
             frozenColHeads.push(
               <div key={c} className={`col-head${inCols(c) ? " hl" : ""}`} style={{ left: colOffsets[c], width: grid.colWidth(c) }}>
                 {colName(c)}
@@ -618,7 +633,7 @@ export function VirtualGrid({
             );
           }
           const frozenRowHeads: ReactElement[] = [];
-          for (let r = 0; r < freezeRows; r++) {
+          for (let r = 0; r < frozenRows; r++) {
             const top = rowOffsets[r] ?? 0;
             const height = (rowOffsets[r + 1] ?? top) - top;
             if (height <= 0) continue;
@@ -634,16 +649,22 @@ export function VirtualGrid({
               <div className="grid-cols" style={{ top: stickyTop, left: ROWNUM_W, width: totalW }}>
                 {colHeads}
               </div>
-              {freezeCols > 0 && (
-                <div className="grid-cols-frozen" style={{ top: stickyTop, left: stickyLeft + ROWNUM_W, width: frozenLeftW }}>
+              {frozenCols > 0 && (
+                <div
+                  className="grid-cols-frozen"
+                  style={{ top: stickyTop, left: stickyLeft + ROWNUM_W, width: frozenLeft, height: HEADER_H }}
+                >
                   {frozenColHeads}
                 </div>
               )}
               <div className="grid-rows" style={{ left: stickyLeft, top: HEADER_H, height: totalH }}>
                 {rowHeads}
               </div>
-              {freezeRows > 0 && (
-                <div className="grid-rows-frozen" style={{ left: stickyLeft, top: stickyTop + HEADER_H }}>
+              {frozenRows > 0 && (
+                <div
+                  className="grid-rows-frozen"
+                  style={{ left: stickyLeft, top: stickyTop + HEADER_H, width: ROWNUM_W, height: frozenTop }}
+                >
                   {frozenRowHeads}
                 </div>
               )}
@@ -651,33 +672,33 @@ export function VirtualGrid({
               <div className="grid-cells" style={{ top: HEADER_H, left: ROWNUM_W, width: totalW, height: totalH }}>
                 {buildCells(r0, r1, c0, c1)}
               </div>
-              {freezeRows > 0 && (
+              {frozenRows > 0 && (
                 <div
                   className="grid-frozen grid-frozen-top"
-                  style={{ top: stickyTop + HEADER_H, left: ROWNUM_W, width: totalW, height: frozenTopH }}
+                  style={{ top: stickyTop + HEADER_H, left: ROWNUM_W, width: totalW, height: frozenTop }}
                 >
-                  {buildCells(0, freezeRows, c0, c1)}
+                  {buildCells(0, frozenRows, c0, c1)}
                 </div>
               )}
-              {freezeCols > 0 && (
+              {frozenCols > 0 && (
                 <div
                   className="grid-frozen grid-frozen-left"
-                  style={{ top: HEADER_H, left: stickyLeft + ROWNUM_W, width: frozenLeftW, height: totalH }}
+                  style={{ top: HEADER_H, left: stickyLeft + ROWNUM_W, width: frozenLeft, height: totalH }}
                 >
-                  {buildCells(r0, r1, 0, freezeCols)}
+                  {buildCells(r0, r1, 0, frozenCols)}
                 </div>
               )}
-              {freezeRows > 0 && freezeCols > 0 && (
+              {frozenRows > 0 && frozenCols > 0 && (
                 <div
                   className="grid-frozen grid-frozen-corner"
                   style={{
                     top: stickyTop + HEADER_H,
                     left: stickyLeft + ROWNUM_W,
-                    width: frozenLeftW,
-                    height: frozenTopH,
+                    width: frozenLeft,
+                    height: frozenTop,
                   }}
                 >
-                  {buildCells(0, freezeRows, 0, freezeCols)}
+                  {buildCells(0, frozenRows, 0, frozenCols)}
                 </div>
               )}
             </div>

@@ -64,7 +64,7 @@ function mount(element: React.ReactElement) {
   };
 }
 
-async function renderSheet(bytes: Uint8Array, name = "book.xlsx") {
+async function renderSheet(bytes: Uint8Array, name = "book.xlsx", active = true) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
@@ -75,6 +75,7 @@ async function renderSheet(bytes: Uint8Array, name = "book.xlsx") {
         detection={detection}
         onReady={() => {}}
         onOpen={() => {}}
+        active={active}
       />,
     );
   });
@@ -236,6 +237,64 @@ describe("VirtualGrid selection, rows, freeze and alignment", () => {
       view.unmount();
     }
   });
+
+  it("sizes the frozen row labels so they survive scrolling down and right", () => {
+    const view = mount(<VirtualGrid grid={grid({ freeze: { rows: 2, cols: 1 } })} />);
+    try {
+      const scrollEl = view.container.querySelector(".grid-scroll") as HTMLDivElement;
+      act(() => {
+        Object.defineProperty(scrollEl, "scrollTop", { value: 240, configurable: true });
+        Object.defineProperty(scrollEl, "scrollLeft", { value: 130, configurable: true });
+        scrollEl.dispatchEvent(new Event("scroll"));
+      });
+
+      const frozenRows = view.container.querySelector<HTMLElement>(".grid-rows-frozen")!;
+      expect(frozenRows).not.toBeNull();
+      expect(frozenRows.style.height).toBe("48px"); // 2 rows × 24px
+      expect(frozenRows.style.width).toBe("56px");
+      expect(frozenRows.style.top).toBe("264px"); // pin below the header, compensated for scrollTop
+      expect(frozenRows.style.left).toBe("130px"); // compensated for scrollLeft
+      const labels = frozenRows.querySelectorAll<HTMLElement>(".row-head");
+      expect(labels).toHaveLength(2);
+      expect(labels[0]!.style.top).toBe("0px");
+      expect(labels[1]!.style.top).toBe("24px");
+
+      const frozenCols = view.container.querySelector<HTMLElement>(".grid-cols-frozen")!;
+      expect(frozenCols.style.width).toBe("100px");
+      expect(frozenCols.style.height).toBe("24px");
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("keeps huge frozen panes to a bounded number of rendered cells", () => {
+    let opened = 0;
+    const view = mount(
+      <VirtualGrid
+        grid={grid({
+          rows: 100_000,
+          cols: 16_384,
+          freeze: { rows: 100_000, cols: 16_384 },
+          cell: () => {
+            if (++opened > 5_000) throw new Error("frozen panes are not clamped");
+            return "";
+          },
+        })}
+      />,
+    );
+    try {
+      expect(opened).toBeLessThan(5_000);
+      expect(view.container.querySelectorAll(".cell").length).toBeLessThan(5_000);
+      expect(
+        view.container.querySelectorAll(".grid-rows-frozen .row-head").length,
+      ).toBeLessThanOrEqual(100);
+      expect(
+        view.container.querySelectorAll(".grid-cols-frozen .col-head").length,
+      ).toBeLessThanOrEqual(30);
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 describe("SheetViewer formula bar, copy, status and find", () => {
@@ -281,6 +340,64 @@ describe("SheetViewer formula bar, copy, status and find", () => {
         "=SUM(A1:B2)",
       );
       expect(view.container.querySelector(".sheet-status")!.textContent).toContain("Sum 10");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("selects a dragged range and updates the status bar aggregates", async () => {
+    const bytes = workbookBytes((wb) => {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+        [1, 2],
+        [3, 4],
+      ]), "Numbers");
+    });
+    const view = await renderSheet(bytes);
+    try {
+      const start = cellEl(view.container, 0, 0);
+      const end = cellEl(view.container, 1, 1);
+      act(() => {
+        start.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        end.dispatchEvent(new MouseEvent("mousemove", { bubbles: true }));
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      });
+
+      expect(view.container.querySelector<HTMLInputElement>('input[aria-label="Name box"]')!.value).toBe("A1:B2");
+      expect(view.container.querySelectorAll(".cell.selected")).toHaveLength(4);
+      const status = view.container.querySelector(".sheet-status")!.textContent!;
+      expect(status).toContain("Count 4");
+      expect(status).toContain("Sum 10");
+      expect(status).toContain("Average 2.5");
+    } finally {
+      view.cleanup();
+    }
+  });
+
+  it("ignores grid and find shortcuts while the viewer is inactive", async () => {
+    const bytes = workbookBytes((wb) => {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+        [1, 2],
+        [3, 4],
+      ]), "Numbers");
+    });
+    const view = await renderSheet(bytes, "book.xlsx", false);
+    try {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true }));
+      });
+      expect(view.container.querySelector('input[aria-label="Find"]')).toBeNull();
+
+      const wrap = view.container.querySelector(".sheet-grid-wrap") as HTMLElement;
+      act(() => {
+        wrap.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      });
+      expect(view.container.querySelector('.cell.active[data-r="0"][data-c="0"]')).not.toBeNull();
+
+      act(() => {
+        cellEl(view.container, 1, 1).dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      });
+      expect(view.container.querySelector<HTMLInputElement>('input[aria-label="Name box"]')!.value).toBe("A1");
     } finally {
       view.cleanup();
     }

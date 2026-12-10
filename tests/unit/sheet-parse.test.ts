@@ -330,4 +330,21 @@ describe("pure spreadsheet parsing", () => {
     expect(sheets[0]?.freeze).toEqual({ rows: 2, cols: 1 });
     expect(sheets[1]?.freeze).toBeUndefined();
   });
+
+  it("reads a namespace-prefixed pane instead of skipping the sheet part", () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["a", "b"]]), "Prefixed");
+    const plain = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+
+    const entries = unzipSync(plain);
+    const sheetPath = Object.keys(entries).find((k) => k.startsWith("xl/worksheets/sheet1"))!;
+    let xml = strFromU8(entries[sheetPath]!);
+    const prefixedPane =
+      '<x:sheetView><x:pane xSplit="1" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="frozen"/></x:sheetView>';
+    xml = xml.replace("</sheetViews>", `${prefixedPane}</sheetViews>`);
+    entries[sheetPath] = strToU8(xml);
+
+    const sheets = parseSpreadsheet(zipSync(entries), { ext: "xlsx" });
+    expect(sheets[0]?.freeze).toEqual({ rows: 2, cols: 1 });
+  });
 });
