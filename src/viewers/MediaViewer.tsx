@@ -297,6 +297,8 @@ export default function MediaViewer({
   useEffect(() => {
     let cancelled = false;
     resumeCheckedRef.current = false;
+    // A pending audio-track switch belongs to the previous file; never carry its position over.
+    pendingSwitchRef.current = null;
     setReady(false);
     setRawTime(0);
     setRawDuration(0);
