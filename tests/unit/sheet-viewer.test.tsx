@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as XLSX from "xlsx";
-import SheetViewer, { VirtualGrid, type Grid } from "../../src/viewers/SheetViewer";
+import SheetViewer, { VirtualGrid, fitFreeze, type Grid } from "../../src/viewers/SheetViewer";
 import { memorySource } from "../../src/shells/sources";
 import type { Detection } from "../../src/core/types";
 import {
@@ -157,6 +157,17 @@ describe("sheet model helpers", () => {
       sum: 8,
       average: 8 / 3,
     });
+  });
+});
+
+describe("fitFreeze", () => {
+  const offsets = Float64Array.from([0, 24, 48, 72]); // three 24px rows
+
+  it("caps the declared freeze by the grid and the visible viewport", () => {
+    expect(fitFreeze(offsets, offsets, { rows: 999, cols: 999 }, 10_000, 10_000, 1)).toEqual({ rows: 3, cols: 3 });
+    expect(fitFreeze(offsets, offsets, { rows: 999, cols: 999 }, 48, 48, 1)).toEqual({ rows: 2, cols: 2 });
+    expect(fitFreeze(offsets, offsets, { rows: 1, cols: 2 }, 10_000, 10_000, 2)).toEqual({ rows: 1, cols: 2 });
+    expect(fitFreeze(offsets, offsets, undefined, 10_000, 10_000, 1)).toEqual({ rows: 0, cols: 0 });
   });
 });
 

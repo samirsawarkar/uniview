@@ -93,7 +93,8 @@
   font-weight: 600;
 }
 
-/* Frozen panes: overlays pinned with the same scroll compensation as the headers. */
+/* Frozen panes: overlays pinned with the same scroll compensation as the headers.
+   Labels stay above the frozen cells; the header corner covers both. */
 .grid-frozen {
   position: absolute;
   overflow: hidden;
@@ -115,7 +116,7 @@
 .grid-cols-frozen {
   position: absolute;
   height: 24px;
-  z-index: 3;
+  z-index: 7;
   overflow: hidden;
   background: var(--bg-2);
 }
@@ -123,9 +124,13 @@
 .grid-rows-frozen {
   position: absolute;
   width: 56px;
-  z-index: 3;
+  z-index: 7;
   overflow: hidden;
   background: var(--bg-2);
+}
+
+.sheet-viewer .grid-corner {
+  z-index: 8;
 }
 
 /* Find hits, same yellow/orange as the shared find bar. */

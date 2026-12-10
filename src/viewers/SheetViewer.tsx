@@ -47,6 +47,21 @@ const MAX_FROZEN_ROWS = 100;
 const MAX_FROZEN_COLS = 30;
 const MAX_FIND_MATCHES = 10_000;
 
+/** Frozen rows/cols to pin: the declared freeze capped by the strips and the visible viewport. */
+export function fitFreeze(
+  rowOffsets: ArrayLike<number>,
+  colOffsets: ArrayLike<number>,
+  freeze: { rows: number; cols: number } | undefined,
+  h: number,
+  w: number,
+  scale: number,
+): { rows: number; cols: number } {
+  return {
+    rows: Math.min(Math.max(0, freeze?.rows ?? 0), MAX_FROZEN_ROWS, firstOffsetAtOrAfter(rowOffsets, h / scale)),
+    cols: Math.min(Math.max(0, freeze?.cols ?? 0), MAX_FROZEN_COLS, firstOffsetAtOrAfter(colOffsets, w / scale)),
+  };
+}
+
 export interface Grid {
   name: string;
   rows: number;
@@ -282,18 +297,11 @@ export function VirtualGrid({
 
   const totalW = colOffsets[grid.cols] ?? 0;
   const totalH = rowOffsets[grid.rows] ?? 0;
-  const declaredFreezeRows = Math.min(Math.max(0, grid.freeze?.rows ?? 0), grid.rows);
-  const declaredFreezeCols = Math.min(Math.max(0, grid.freeze?.cols ?? 0), grid.cols);
-  // Excel shows at most the visible part of a frozen pane; keep the pinned strips small too.
-  const fitFreeze = (h: number, w: number, scale: number) => ({
-    rows: Math.min(declaredFreezeRows, MAX_FROZEN_ROWS, firstOffsetAtOrAfter(rowOffsets, h / scale)),
-    cols: Math.min(declaredFreezeCols, MAX_FROZEN_COLS, firstOffsetAtOrAfter(colOffsets, w / scale)),
-  });
-  const fittedFreeze = fitFreeze(view.h, view.w, zoomRef.current || 1);
-  const freezeRows = fittedFreeze.rows;
-  const freezeCols = fittedFreeze.cols;
-  const frozenTopH = rowOffsets[freezeRows] ?? 0;
-  const frozenLeftW = colOffsets[freezeCols] ?? 0;
+  // Filled in by the ZoomWrapper render callback, the only place the live zoom is known.
+  let frozenRows = 0;
+  let frozenCols = 0;
+  let frozenTop = 0;
+  let frozenLeft = 0;
 
   const select = (next: Selection) => {
     setLocalSel(next);
@@ -326,10 +334,10 @@ export function VirtualGrid({
     const el = ref.current;
     if (!el) return;
     const z = zoomRef.current;
-    el.scrollTop = Math.max(0, ((rowOffsets[reveal.r] ?? 0) - frozenTopH - ROW_H) * z);
-    el.scrollLeft = Math.max(0, ((colOffsets[reveal.c] ?? 0) - frozenLeftW - 40) * z);
+    el.scrollTop = Math.max(0, ((rowOffsets[reveal.r] ?? 0) - frozenTop - ROW_H) * z);
+    el.scrollLeft = Math.max(0, ((colOffsets[reveal.c] ?? 0) - frozenLeft - 40) * z);
     setView({ top: el.scrollTop, left: el.scrollLeft, w: el.clientWidth || 800, h: el.clientHeight || 600 });
-  }, [reveal, rowOffsets, colOffsets, frozenTopH, frozenLeftW]);
+  }, [reveal, rowOffsets, colOffsets]);
 
   const ensureVisible = (r: number, c: number) => {
     const el = ref.current;
@@ -341,9 +349,9 @@ export function VirtualGrid({
     const w = grid.colWidth(c);
     const y = rowOffsets[r] ?? 0;
     const x = colOffsets[c] ?? 0;
-    if (y < top + frozenTopH) el.scrollTop = Math.max(0, (y - frozenTopH) * zoom);
+    if (y < top + frozenTop) el.scrollTop = Math.max(0, (y - frozenTop) * zoom);
     else if (y + h > top + view.h / zoom) el.scrollTop = Math.max(0, (y + h - view.h / zoom) * zoom);
-    if (x < left + frozenLeftW) el.scrollLeft = Math.max(0, (x - frozenLeftW) * zoom);
+    if (x < left + frozenLeft) el.scrollLeft = Math.max(0, (x - frozenLeft) * zoom);
     else if (x + w > left + view.w / zoom) el.scrollLeft = Math.max(0, (x + w - view.w / zoom) * zoom);
     setView((v) => ({ ...v, top: el.scrollTop, left: el.scrollLeft }));
   };
@@ -594,11 +602,11 @@ export function VirtualGrid({
         {(zoom) => {
           const scale = zoom || 1;
           zoomRef.current = scale;
-          const fit = fitFreeze(view.h, view.w, scale);
-          const frozenRows = fit.rows;
-          const frozenCols = fit.cols;
-          const frozenTop = rowOffsets[frozenRows] ?? 0;
-          const frozenLeft = colOffsets[frozenCols] ?? 0;
+          const fit = fitFreeze(rowOffsets, colOffsets, grid.freeze, view.h, view.w, scale);
+          frozenRows = fit.rows;
+          frozenCols = fit.cols;
+          frozenTop = rowOffsets[frozenRows] ?? 0;
+          frozenLeft = colOffsets[frozenCols] ?? 0;
           const stickyTop = view.top / scale;
           const stickyLeft = view.left / scale;
           const r0 = Math.max(frozenRows, offsetIndex(rowOffsets, stickyTop) - 5);

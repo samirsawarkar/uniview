@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
-import { parseSpreadsheet, MAX_GRID_SLOTS } from "../../src/viewers/sheet-parse";
+import { parseSpreadsheet, findPaneTag, MAX_GRID_SLOTS } from "../../src/viewers/sheet-parse";
 import { KIND_CENTERED, KIND_DATE, KIND_NUMBER, KIND_TEXT } from "../../src/viewers/sheet/model";
 import { CorruptFileError } from "../../src/core/errors";
 
@@ -346,5 +346,14 @@ describe("pure spreadsheet parsing", () => {
 
     const sheets = parseSpreadsheet(zipSync(entries), { ext: "xlsx" });
     expect(sheets[0]?.freeze).toEqual({ rows: 2, cols: 1 });
+  });
+
+  it("finds pane tags without backtracking on hostile input", () => {
+    expect(findPaneTag('<worksheet><x:pane xSplit="1" state="frozen"/></worksheet>')).toBe(
+      '<x:pane xSplit="1" state="frozen"/>',
+    );
+    const started = performance.now();
+    expect(findPaneTag("<pane".repeat(200_000))).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(200);
   });
 });

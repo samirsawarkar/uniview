@@ -72,6 +72,14 @@ function xmlUnescape(text: string): string {
 }
 
 /**
+ * First `<pane ...>` tag in a worksheet XML. `[^<>]*` makes the scan linear on
+ * hostile input such as `"<pane".repeat(200_000)`; `[^>]*` backtracks there.
+ */
+export function findPaneTag(xml: string): string | undefined {
+  return /<(?:[\w.-]+:)?pane\b[^<>]*>/i.exec(xml)?.[0];
+}
+
+/**
  * SheetJS CE does not surface <pane>, so read each OOXML worksheet part's first
  * frozen pane. Tags may carry a namespace prefix (e.g. <x:pane>), so match any
  * prefix instead of pre-filtering on literal ASCII tag names.
@@ -104,12 +112,12 @@ function readFreezePanes(
       if (!part || !part.toLowerCase().endsWith(".xml")) continue;
       const xmlBytes = pkg.bytesOf(part);
       if (!xmlBytes) continue;
-      const pane = /<(?:[\w.-]+:)?pane\b[^>]*>/i.exec(decodeText(xmlBytes));
+      const pane = findPaneTag(decodeText(xmlBytes));
       if (!pane) continue;
-      const state = xmlAttr(pane[0], "state") ?? "";
+      const state = xmlAttr(pane, "state") ?? "";
       if (!/^frozen/i.test(state)) continue;
-      const rows = Math.max(0, Math.min(MAX_PARSE_ROWS, Math.floor(Number(xmlAttr(pane[0], "ySplit") ?? 0) || 0)));
-      const cols = Math.max(0, Math.min(MAX_GRID_COLS, Math.floor(Number(xmlAttr(pane[0], "xSplit") ?? 0) || 0)));
+      const rows = Math.max(0, Math.min(MAX_PARSE_ROWS, Math.floor(Number(xmlAttr(pane, "ySplit") ?? 0) || 0)));
+      const cols = Math.max(0, Math.min(MAX_GRID_COLS, Math.floor(Number(xmlAttr(pane, "xSplit") ?? 0) || 0)));
       if (rows > 0 || cols > 0) freeze.set(name, { rows, cols });
     }
     return freeze.size ? freeze : undefined;
