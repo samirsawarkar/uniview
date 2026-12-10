@@ -305,4 +305,107 @@ describe("MediaViewer player-ui", () => {
     keyDown("k", { code: "KeyK" });
     expect(video.play).not.toHaveBeenCalled();
   });
+
+  it("saves resume every 5s while playing, once on unmount, and none after end", async () => {
+    vi.useFakeTimers();
+    const setSpy = vi.fn();
+    const services = makeFakeServices({
+      resume: {
+        get: () => null,
+        set: setSpy,
+        clear: vi.fn(),
+      },
+    });
+
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 120);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    // Start playing
+    await act(async () => { await video.play(); });
+    setSpy.mockClear();
+
+    // Advance 2s, trigger timeupdate to 2s -> should NOT save or reset 5s interval
+    act(() => {
+      vi.advanceTimersByTime(2000);
+      video.currentTime = 2;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(setSpy).not.toHaveBeenCalled();
+
+    // Advance another 3s (total 5s since play) -> should save once with latest time (2s)
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenLastCalledWith("/videos/demo.mp4|1024", 2, 120);
+
+    // Trigger another timeupdate at 7s -> should NOT trigger unmount save
+    act(() => {
+      vi.advanceTimersByTime(2000);
+      video.currentTime = 7;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+
+    // Advance 3s (total 10s) -> second 5s interval save
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(setSpy).toHaveBeenLastCalledWith("/videos/demo.mp4|1024", 7, 120);
+
+    // Unmount -> saves exactly once
+    setSpy.mockClear();
+    act(() => {
+      root.unmount();
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(setSpy).toHaveBeenLastCalledWith("/videos/demo.mp4|1024", 7, 120);
+
+    // Render again, play to end, then unmount -> none after end
+    setSpy.mockClear();
+    root = createRoot(container);
+    await renderPlayer({ services });
+    const video2 = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video2, 120);
+    act(() => { video2.dispatchEvent(new Event("loadedmetadata")); });
+    await act(async () => { await video2.play(); });
+    act(() => {
+      video2.currentTime = 120;
+      video2.dispatchEvent(new Event("timeupdate"));
+      video2.dispatchEvent(new Event("ended"));
+    });
+    setSpy.mockClear();
+
+    act(() => {
+      vi.advanceTimersByTime(10000);
+    });
+    act(() => {
+      root.unmount();
+    });
+    expect(setSpy).not.toHaveBeenCalled();
+  });
+
+  it("hides controls and cursor (is-idle) after 3s while playing", async () => {
+    vi.useFakeTimers();
+    await renderPlayer();
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    const stage = container.querySelector(".ytp-stage") as HTMLElement;
+    expect(stage.classList.contains("is-idle")).toBe(false);
+
+    // While paused, stays visible even after 3s
+    act(() => { vi.advanceTimersByTime(3500); });
+    expect(stage.classList.contains("is-idle")).toBe(false);
+
+    // While playing, becomes idle after 3s
+    await act(async () => { await video.play(); });
+    expect(stage.classList.contains("is-idle")).toBe(false);
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(stage.classList.contains("is-idle")).toBe(true);
+  });
 });

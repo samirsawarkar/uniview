@@ -468,24 +468,29 @@ export default function MediaViewer({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, paused, handleAction, resetIdleTimer]);
 
-  // Periodic resume save (every 5s while playing) + unmount save
+  // Periodic resume save (every 5s while playing) + unmount/source-change save
+  const resumeStateRef = useRef({ displayTime, totalDuration, ended });
+  resumeStateRef.current = { displayTime, totalDuration, ended };
+
   useEffect(() => {
-    if (paused) return;
+    if (paused || ended) return;
     const id = window.setInterval(() => {
-      if (totalDuration > 0 && displayTime > 0) {
-        services.resume.set(rKey, displayTime, totalDuration);
+      const { displayTime: t, totalDuration: d, ended: isEnded } = resumeStateRef.current;
+      if (!isEnded && d > 0 && t > 0) {
+        services.resume.set(rKey, t, d);
       }
     }, 5000);
     return () => window.clearInterval(id);
-  }, [paused, totalDuration, displayTime, services, rKey]);
+  }, [paused, ended, services, rKey]);
 
   useEffect(() => {
     return () => {
-      if (totalDuration > 0 && displayTime > 0 && !ended) {
-        services.resume.set(rKey, displayTime, totalDuration);
+      const { displayTime: t, totalDuration: d, ended: isEnded } = resumeStateRef.current;
+      if (d > 0 && t > 0 && !isEnded) {
+        services.resume.set(rKey, t, d);
       }
     };
-  }, [totalDuration, displayTime, ended, services, rKey]);
+  }, [services, rKey]);
 
   // Autoplay-next countdown
   useEffect(() => {
