@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
 import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
 import { parseSpreadsheet, MAX_GRID_SLOTS } from "../../src/viewers/sheet-parse";
+import { KIND_CENTERED, KIND_DATE, KIND_NUMBER, KIND_TEXT } from "../../src/viewers/sheet/model";
 import { CorruptFileError } from "../../src/core/errors";
 
 /** Rewrite the declared uncompressed size of every central-directory entry named `name`. */
@@ -267,5 +268,66 @@ describe("pure spreadsheet parsing", () => {
     const bigStr = "x".repeat(33 * 1024 * 1024);
     const bytes = new TextEncoder().encode(bigStr);
     expect(() => parseSpreadsheet(bytes.buffer, { ext: "csv" })).toThrow(CorruptFileError);
+  });
+
+  it("captures formulas, cell kinds and numeric values", () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["label", 42],
+      ["when", new Date("2026-01-02T00:00:00.000Z")],
+    ]);
+    ws["!ref"] = "A1:B3";
+    ws.A3 = { t: "e", f: "B1+B2" }; // formula with no cached value
+    ws.B3 = { t: "n", f: "SUM(B1:B2)", v: 42 };
+    XLSX.utils.book_append_sheet(wb, ws, "Kinds");
+    const bytes = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const [sheet] = parseSpreadsheet(bytes, { ext: "xlsx" });
+    expect(sheet).toBeDefined();
+    const s = sheet!;
+    expect(s.formulas?.[2]?.[0]).toBe("B1+B2");
+    expect(s.formulas?.[2]?.[1]).toBe("SUM(B1:B2)");
+    expect(s.cells[2]![0]).toBe("");
+    expect(s.kinds?.[0]).toBe(KIND_TEXT);
+    expect(s.kinds?.[1]).toBe(KIND_NUMBER);
+    expect(s.kinds?.[3]).toBe(KIND_DATE);
+    expect(s.kinds?.[4]).toBe(KIND_CENTERED);
+    expect(s.numbers?.[1]).toBe(42);
+    expect(Number.isNaN(s.numbers?.[3])).toBe(true);
+    expect(s.numbers?.[5]).toBe(42);
+  });
+
+  it("reads row heights and hidden rows from the file", () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([[1], [2], [3]]);
+    ws["!rows"] = [{ hpx: 44 }, { hidden: true }];
+    XLSX.utils.book_append_sheet(wb, ws, "Rows");
+    const bytes = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const [sheet] = parseSpreadsheet(bytes, { ext: "xlsx" });
+    expect(sheet?.rowHeights?.[0]).toBe(44);
+    expect(sheet?.rowHeights?.[1]).toBe(0);
+    expect(sheet?.rowHeights?.[2]).toBe(24);
+  });
+
+  it("reads frozen panes from the worksheet XML", () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["a", "b"], ["c", "d"]]), "Frozen");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["e"]]), "Plain");
+    const plain = new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer);
+
+    const entries = unzipSync(plain);
+    const sheetPath = Object.keys(entries).find((k) => k.startsWith("xl/worksheets/sheet1"))!;
+    let xml = strFromU8(entries[sheetPath]!);
+    const pane = '<pane xSplit="1" ySplit="2" topLeftCell="B3" activePane="bottomRight" state="frozen"/>';
+    xml = /<sheetView[^>]*\/>/.test(xml)
+      ? xml.replace(/<sheetView([^>]*)\/>/, `<sheetView$1>${pane}</sheetView>`)
+      : xml.replace("</sheetView>", `${pane}</sheetView>`);
+    entries[sheetPath] = strToU8(xml);
+    const frozen = zipSync(entries);
+
+    const sheets = parseSpreadsheet(frozen, { ext: "xlsx" });
+    expect(sheets[0]?.freeze).toEqual({ rows: 2, cols: 1 });
+    expect(sheets[1]?.freeze).toBeUndefined();
   });
 });

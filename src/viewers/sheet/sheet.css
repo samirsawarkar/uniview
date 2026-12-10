@@ -1,0 +1,176 @@
+/* Sheet viewer: toolbar, selection, frozen panes, find hits, status bar.
+   Uses the app CSS variables so light and dark themes both work. */
+
+/* Keep the shared find bar below the name box and formula bar. */
+.sheet-viewer .uv-find-bar {
+  top: 48px;
+}
+
+.sheet-viewer .sheet-namebox {
+  width: 96px;
+  flex: none;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-viewer .sheet-fx-mark {
+  flex: none;
+  color: var(--fg-2);
+  font: italic 12px/1 var(--mono);
+}
+
+.sheet-viewer .sheet-formula {
+  flex: 1 1 160px;
+  min-width: 80px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.sheet-viewer .sheet-find-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.sheet-viewer .sheet-find-all input {
+  margin: 0;
+  padding: 0;
+}
+
+.sheet-grid-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+.sheet-grid-wrap:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Grid surface: subtle even-row tint, gridlines from the theme. */
+.sheet-viewer .cell {
+  border-right-color: var(--line);
+  border-bottom-color: var(--line);
+  background: var(--bg);
+}
+
+.sheet-viewer .cell.zebra {
+  background: color-mix(in srgb, var(--bg) 96%, var(--fg));
+}
+
+.sheet-viewer .cell.center {
+  text-align: center;
+}
+
+.sheet-viewer .cell.selected {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+}
+
+.sheet-viewer .cell.active {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  z-index: 1;
+}
+
+.sheet-viewer .cell.wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.3;
+  padding-top: 2px;
+}
+
+.sheet-viewer .col-head.hl,
+.sheet-viewer .row-head.hl {
+  background: color-mix(in srgb, var(--accent) 20%, var(--bg-2));
+  color: var(--fg);
+  font-weight: 600;
+}
+
+/* Frozen panes: overlays pinned with the same scroll compensation as the headers. */
+.grid-frozen {
+  position: absolute;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.grid-frozen-top {
+  z-index: 4;
+}
+
+.grid-frozen-left {
+  z-index: 5;
+}
+
+.grid-frozen-corner {
+  z-index: 6;
+}
+
+.grid-cols-frozen {
+  position: absolute;
+  height: 24px;
+  z-index: 3;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+
+.grid-rows-frozen {
+  position: absolute;
+  width: 56px;
+  z-index: 3;
+  overflow: hidden;
+  background: var(--bg-2);
+}
+
+/* Find hits, same yellow/orange as the shared find bar. */
+.sheet-viewer .cell.find-hit {
+  background: #fde047;
+  color: #111827;
+}
+
+.sheet-viewer .cell.find-current {
+  background: #fb923c;
+  color: #111827;
+  animation: sheet-find-flash 0.7s ease-out;
+}
+
+@keyframes sheet-find-flash {
+  from {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet-viewer .cell.find-current {
+    animation: none;
+  }
+}
+
+.sheet-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: none;
+  padding: 3px 10px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-height: 24px;
+}
+
+.sheet-status .sheet-status-agg {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
