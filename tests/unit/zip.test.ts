@@ -1,8 +1,62 @@
 import { describe, expect, it } from "vitest";
 import { zipSync, strToU8 } from "fflate";
-import { listZip, readZipEntries, ZipPackage, decodeText, resolvePath } from "../../src/core/zip";
+import {
+  dosDateTime,
+  formatZipDate,
+  listZip,
+  readZipEntries,
+  readZipEntryFromSource,
+  readZipListing,
+  readZipListingFromSource,
+  ZipPackage,
+  decodeText,
+  resolvePath,
+  type ZipRangeSource,
+} from "../../src/core/zip";
 import { CorruptFileError } from "../../src/core/errors";
 import { hexRows } from "../../src/core/hex";
+
+/** A range source over fixed bytes that records every range it is asked for. */
+function rangeSource(bytes: Uint8Array) {
+  const calls: [number, number][] = [];
+  const source: ZipRangeSource & { calls: [number, number][] } = {
+    size: bytes.byteLength,
+    calls,
+    readRange: async (start, end) => {
+      calls.push([start, end]);
+      return bytes.slice(start, end).buffer as ArrayBuffer;
+    },
+  };
+  return source;
+}
+
+/** Rewrite fields of one central-directory entry. */
+function patchCentral(zip: Uint8Array, name: string, patch: (v: DataView, at: number) => void): Uint8Array {
+  const b = zip.slice();
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const n = strToU8(name);
+  for (let i = 0; i + 46 <= b.length; i++) {
+    if (v.getUint32(i, true) !== 0x02014b50) continue;
+    if (v.getUint16(i + 28, true) !== n.length) continue;
+    let same = true;
+    for (let k = 0; k < n.length; k++) if (b[i + 46 + k] !== n[k]) { same = false; break; }
+    if (same) patch(v, i);
+  }
+  return b;
+}
+
+/** Append an archive comment to a zip that has none. */
+function withComment(zip: Uint8Array, comment: string): Uint8Array {
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  let eocd = -1;
+  for (let i = zip.length - 22; i >= 0; i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  const text = strToU8(comment);
+  const out = new Uint8Array(zip.length + text.length);
+  out.set(zip);
+  out.set(text, zip.length);
+  new DataView(out.buffer).setUint16(eocd + 20, text.length, true);
+  return out;
+}
 
 describe("zip", () => {
   const data = zipSync({ "a.txt": strToU8("alpha"), "dir/": new Uint8Array(0), "dir/b.txt": strToU8("beta beta") });
@@ -29,6 +83,74 @@ describe("zip", () => {
 
   it("rejects garbage with a CorruptFileError", () => {
     expect(() => listZip(new Uint8Array([1, 2, 3, 4]))).toThrow(CorruptFileError);
+  });
+
+  it("keeps the method, CRC, modified time and local offset from the central directory", () => {
+    let zip: Uint8Array = zipSync({ "s.bin": [strToU8("stored"), { level: 0 }], "d.txt": strToU8("deflated") });
+    // 2024-05-17 14:05:00 as DOS date/time.
+    zip = patchCentral(zip, "s.bin", (v, at) => {
+      v.setUint16(at + 12, (14 << 11) | (5 << 5), true);
+      v.setUint16(at + 14, ((2024 - 1980) << 9) | (5 << 5) | 17, true);
+      v.setUint32(at + 16, 0x11223344, true);
+    });
+    const [stored, deflated] = listZip(zip);
+    expect(stored!.method).toBe(0);
+    expect(deflated!.method).toBe(8);
+    expect(stored!.crc).toBe(0x11223344);
+    expect(stored!.localOffset).toBe(0);
+    expect(formatZipDate(stored!.modified)).toBe("2024-05-17 14:05");
+  });
+
+  it("converts DOS date fields to local time and treats an unset date as unknown", () => {
+    expect(dosDateTime((14 << 11) | (5 << 5), ((2024 - 1980) << 9) | (5 << 5) | 17)).toBe(new Date(2024, 4, 17, 14, 5, 0).getTime());
+    expect(dosDateTime(0, 0)).toBe(0);
+    expect(formatZipDate(0)).toBe("");
+  });
+
+  it("reads the file list from ranges without the whole archive", async () => {
+    const big = zipSync({
+      "padding.bin": [new Uint8Array(300_000), { level: 0 }],
+      "docs/readme.txt": strToU8("hello"),
+    });
+    const source = rangeSource(withComment(big, "release build"));
+    const listing = await readZipListingFromSource(source);
+    expect(listing.entries.map((e) => e.name)).toEqual(["padding.bin", "docs/readme.txt"]);
+    expect(listing.comment).toBe("release build");
+    const read = source.calls.reduce((n, [start, end]) => n + (end - start), 0);
+    expect(read).toBeLessThan(big.byteLength / 2);
+  });
+
+  it("lists the same entries from a source as in memory", async () => {
+    const zip = withComment(zipSync({ "a.txt": strToU8("alpha"), "dir/b.txt": strToU8("beta") }), "note");
+    const source = rangeSource(zip);
+    const fromSource = await readZipListingFromSource(source);
+    expect(fromSource).toEqual(readZipListing(zip));
+    expect(fromSource.entries.map((e) => e.name)).toEqual(["a.txt", "dir/b.txt"]);
+  });
+
+  it("reads one entry through ranges, matching the in-memory reader", async () => {
+    const zip = zipSync({ "s.txt": [strToU8("stored bytes"), { level: 0 }], "d.txt": strToU8("deflated bytes") });
+    const source = rangeSource(zip);
+    const entries = await readZipListingFromSource(source);
+    const before = source.calls.length;
+    const stored = await readZipEntryFromSource(source, entries.entries[0]!);
+    const deflated = await readZipEntryFromSource(source, entries.entries[1]!);
+    expect(decodeText(stored)).toBe("stored bytes");
+    expect(decodeText(deflated)).toBe("deflated bytes");
+    // Only the entry itself was read, never the whole file.
+    expect(source.calls.length).toBe(before + 4);
+  });
+
+  it("refuses an entry that exceeds the remaining budget", async () => {
+    const zip = zipSync({ "big.txt": new Uint8Array(100_000) });
+    const source = rangeSource(zip);
+    const entry = (await readZipListingFromSource(source)).entries[0]!;
+    await expect(readZipEntryFromSource(source, entry, 10)).rejects.toThrow(/expands to more than/);
+  });
+
+  it("reports a file too short to hold an end record", async () => {
+    const source: ZipRangeSource = { size: 10, readRange: async () => new ArrayBuffer(10) };
+    await expect(readZipListingFromSource(source)).rejects.toThrow(/end-of-central-directory/);
   });
 });
 
