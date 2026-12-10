@@ -115,7 +115,8 @@ function readPointsFromCache(cache: Element | undefined): string[] {
   let seq = 0;
   let maxIdx = -1;
   for (const pt of kids(cache, "pt")) {
-    const idx = numAttr(pt, "idx") ?? seq;
+    const rawIdx = attr(pt, "idx");
+    const idx = rawIdx !== undefined ? Number(rawIdx) : seq;
     seq++;
     if (!Number.isInteger(idx) || idx < 0 || idx >= MAX_POINTS_PER_SERIES) continue;
     if (ptCount !== undefined && idx >= ptCount) continue;
@@ -252,45 +253,40 @@ export function parseChartSpace(xml: string, opts: ChartParseOptions): ChartMode
   let categories: string[] = [];
   let colorCursor = 0;
 
-  for (const el of chartEls) {
-    const elKind = chartKindOf(el);
-    const elLabels = readDataLabels(kid(el, "dLbls")) ?? chartDataLabels;
-    const rawSeries = kids(el, "ser")
-      .sort((a, b) => (numAttr(kid(a, "order"), "val") ?? 0) - (numAttr(kid(b, "order"), "val") ?? 0))
-      .slice(0, MAX_SERIES_PER_CHART);
+  const rawSeries = kids(primary, "ser")
+    .slice(0, MAX_SERIES_PER_CHART)
+    .sort((a, b) => (numAttr(kid(a, "order"), "val") ?? 0) - (numAttr(kid(b, "order"), "val") ?? 0));
 
-    for (const ser of rawSeries) {
-      const idx = colorCursor++;
-      const name = readRichOrCachedText(kid(ser, "tx"));
-      const color = resolveColor(kid(ser, "spPr")) ?? palette[idx % palette.length]!;
-      const sliceColors: Record<number, string> = {};
-      for (const dPt of kids(ser, "dPt")) {
-        const ptIdx = numAttr(kid(dPt, "idx"), "val");
-        const ptColor = resolveColor(kid(dPt, "spPr"));
-        if (ptIdx !== undefined && ptColor) sliceColors[ptIdx] = ptColor;
-      }
-
-      const cats = readStringValues(kid(ser, "cat"));
-      if (cats.length > categories.length) categories = cats;
-
-      const xValues = elKind === "scatter" ? readNumericValues(kid(ser, "xVal")) : undefined;
-      const values = elKind === "scatter" ? readNumericValues(kid(ser, "yVal")) : readNumericValues(kid(ser, "val"));
-      if (!values.length) continue;
-
-      const markerSym = attr(kid(kid(ser, "marker"), "symbol"), "val");
-      const showMarker = elKind === "line" ? markerSym !== "none" && markerSym !== undefined : undefined;
-
-      series.push({
-        name,
-        color,
-        sliceColors: Object.keys(sliceColors).length ? sliceColors : undefined,
-        values,
-        xValues,
-        dataLabels: readDataLabels(kid(ser, "dLbls")) ?? elLabels,
-        showMarker,
-        kind: chartEls.length > 1 ? elKind : undefined,
-      });
+  for (const ser of rawSeries) {
+    const idx = colorCursor++;
+    const name = readRichOrCachedText(kid(ser, "tx"));
+    const color = resolveColor(kid(ser, "spPr")) ?? palette[idx % palette.length]!;
+    const sliceColors: Record<number, string> = {};
+    for (const dPt of kids(ser, "dPt")) {
+      const ptIdx = numAttr(kid(dPt, "idx"), "val");
+      const ptColor = resolveColor(kid(dPt, "spPr"));
+      if (ptIdx !== undefined && ptColor) sliceColors[ptIdx] = ptColor;
     }
+
+    const cats = readStringValues(kid(ser, "cat"));
+    if (cats.length > categories.length) categories = cats;
+
+    const xValues = kind === "scatter" ? readNumericValues(kid(ser, "xVal")) : undefined;
+    const values = kind === "scatter" ? readNumericValues(kid(ser, "yVal")) : readNumericValues(kid(ser, "val"));
+    if (!values.length) continue;
+
+    const markerSym = attr(kid(kid(ser, "marker"), "symbol"), "val");
+    const showMarker = kind === "line" ? markerSym !== "none" && markerSym !== undefined : undefined;
+
+    series.push({
+      name,
+      color,
+      sliceColors: Object.keys(sliceColors).length ? sliceColors : undefined,
+      values,
+      xValues,
+      dataLabels: readDataLabels(kid(ser, "dLbls")) ?? chartDataLabels,
+      showMarker,
+    });
   }
 
   if (!series.length) return undefined;

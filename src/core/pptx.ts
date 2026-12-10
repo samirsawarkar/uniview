@@ -123,6 +123,7 @@ export interface Slide {
 }
 
 export interface Presentation {
+  themePalette?: string[];
   widthPt: number;
   heightPt: number;
   slides: Slide[];
@@ -714,6 +715,7 @@ function applyTransform(b: Box, t: Transform): Box {
 }
 
 interface SlideScope {
+  chartCount: number;
   pkg: ZipPackage;
   rels: Rels;
   ctx: Ctx;
@@ -871,6 +873,10 @@ function readGraphicFrame(frame: Element, scope: SlideScope, t: Transform, out: 
   const uri = attr(data, "uri") ?? "";
   if (uri.endsWith("/table")) return readTable(frame, box, scope, out);
   if (uri.includes("chart")) {
+    if (scope.chartCount >= 20) {
+      return void out.push({ type: "placeholder", ...box, label: "Chart" });
+    }
+    scope.chartCount++;
     const chartRef = descendants(data, "chart")[0];
     const rid = attr(chartRef, "id");
     const rel = rid ? scope.rels.get(rid) : undefined;
@@ -1083,7 +1089,7 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
       const layout = layoutPart ? layerCache.get(key(layoutPart)) : undefined;
       const slideOverride = readClrMap(kid(path(doc, "clrMapOvr"), "overrideClrMapping"));
       const ctx: Ctx = { theme, clrMap: slideOverride ?? layout?.ctx.clrMap ?? clrMap };
-      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings, slideIndexByPart };
+      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings, slideIndexByPart, chartCount: 0 };
       const cSld = kid(doc.documentElement, "cSld");
       const background = readBackground(cSld, ctx, rels) ?? layout?.background ?? master?.background ?? { color: "#FFFFFF" };
       const elements: SlideElement[] = [];
@@ -1102,5 +1108,12 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
   });
 
   const thumb = pkg.resolve("docProps/thumbnail.jpeg") ?? pkg.resolve("docProps/thumbnail.png");
-  return { widthPt, heightPt, slides, thumbnailPart: thumb, pkg, warnings };
+  const firstTheme = themeCache.values().next().value;
+  const themePalette = firstTheme
+    ? ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+        .map((k) => firstTheme.colors[k])
+        .filter((c): c is string => !!c)
+        .map((c) => (c.startsWith("#") ? c : `#${c}`))
+    : undefined;
+  return { widthPt, heightPt, slides, thumbnailPart: thumb, pkg, warnings, themePalette };
 }

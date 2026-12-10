@@ -281,9 +281,14 @@ export function ChartView({
         })}
         <line x1={r2(plotX)} y1={r2(plotY)} x2={r2(plotX)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
         <line x1={r2(plotX)} y1={r2(plotY + plotH)} x2={r2(plotX + plotW)} y2={r2(plotY + plotH)} stroke="#9CA3AF" strokeWidth={1} />
-        {chart.series.map((s, si) => {
-          const count = Math.min(s.values.length, MAX_SCATTER_POINTS);
-          const step = s.values.length > MAX_SCATTER_POINTS ? s.values.length / MAX_SCATTER_POINTS : 1;
+        {(() => {
+          const totalPoints = chart.series.reduce((sum, s) => sum + s.values.length, 0);
+          return chart.series.map((s, si) => {
+            const budget = totalPoints > MAX_SCATTER_POINTS
+              ? Math.max(1, Math.floor((s.values.length / totalPoints) * MAX_SCATTER_POINTS))
+              : s.values.length;
+            const count = Math.min(s.values.length, budget);
+            const step = s.values.length > budget ? s.values.length / budget : 1;
           const pts: { x: number; y: number; rawY: number }[] = new Array(count);
           for (let k = 0; k < count; k++) {
             const idx = Math.floor(k * step);
@@ -320,7 +325,8 @@ export function ChartView({
               })}
             </g>
           );
-        })}
+        });
+        })()}
       </g>
     );
   };

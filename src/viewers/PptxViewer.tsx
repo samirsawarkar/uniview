@@ -436,7 +436,7 @@ export function SlideView({ pres, slide, urls, width, onJumpSlide }: { pres: Pre
   return (
     <div className="slide" style={{ width, height: pres.heightPt * scale }} data-testid="slide">
       <div className="slide-inner" style={{ width: pres.widthPt, height: pres.heightPt, transform: `scale(${scale})`, ...fillStyle(slide.background, urls) }}>
-        {slide.elements.map((el, i) => <SlideItem key={i} el={el} urls={urls} onJumpSlide={onJumpSlide} />)}
+        {slide.elements.map((el, i) => <SlideItem key={i} el={el} urls={urls} onJumpSlide={onJumpSlide} palette={pres.themePalette} />)}
       </div>
     </div>
   );
@@ -506,7 +506,7 @@ function effectStyle(effects: ShapeEffects | undefined, clipped: boolean): CSSPr
   };
 }
 
-function SlideItem({ el, urls, onJumpSlide }: { el: SlideElement; urls: Urls; onJumpSlide?: (i: number) => void }) {
+function SlideItem({ el, urls, onJumpSlide, palette }: { el: SlideElement; urls: Urls; onJumpSlide?: (i: number) => void; palette?: string[] }) {
   switch (el.type) {
     case "shape": {
       if (LINE_GEOMS.has(el.geom)) {
@@ -577,7 +577,7 @@ function SlideItem({ el, urls, onJumpSlide }: { el: SlideElement; urls: Urls; on
       );
     }
     case "chart":
-      return <ChartView chart={el.chart} width={el.w} height={el.h} style={boxStyle(el)} />;
+      return <ChartView chart={el.chart} width={el.w} height={el.h} style={boxStyle(el)} palette={palette} />;
     case "placeholder":
       return <div className="slide-ph" style={boxStyle(el)}>{el.label}</div>;
   }

@@ -177,20 +177,62 @@ describe("parsePptx chart integration", () => {
     expect(pres2.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart")).toBeDefined();
   });
 
-  it("caps/ignores extreme idx=1000000000 and ptCount=1e9 without allocating a billion-slot array", () => {
-    const hugeIdxXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1000000000"><c:v>99</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+  it("caps/ignores extreme ptCount=1e9 with idx=999999999, absent ptCount, and negative/NaN idx", () => {
+    const hugePtAndIdxXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="999999999"><c:v>99</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
     const t0 = performance.now();
-    const chart1 = parseChartSpace(hugeIdxXml, { palette: defaultPalette });
+    const chart1 = parseChartSpace(hugePtAndIdxXml, { palette: defaultPalette });
     expect(performance.now() - t0).toBeLessThan(500);
-    if (chart1) {
-      expect(chart1.series[0]?.values.length).toBeLessThanOrEqual(10_000);
-    }
+    expect(chart1).toBeDefined();
+    expect(chart1!.series[0]!.values.length).toBeLessThanOrEqual(10_000);
+    expect(chart1!.series[0]!.values[0]).toBe(10);
 
-    const hugePtCountXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>10</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
-    const pres = parsePptx(makePptxWithChart(hugePtCountXml));
-    const placeholder = pres.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
-    const chartEl = pres.slides[0]!.elements.find((e): e is ChartEl => e.type === "chart");
-    expect(placeholder || (chartEl && chartEl.chart.series[0]!.values.length <= 10_000)).toBeTruthy();
+    const noPtCountXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="2"><c:v>15</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const chart2 = parseChartSpace(noPtCountXml, { palette: defaultPalette });
+    expect(chart2?.series[0]?.values).toEqual([5, 0, 15]);
+
+    const badIdxXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numRef><c:numCache><c:pt idx="-1"><c:v>99</c:v></c:pt><c:pt idx="abc"><c:v>88</c:v></c:pt><c:pt idx="0"><c:v>7</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const chart3 = parseChartSpace(badIdxXml, { palette: defaultPalette });
+    expect(chart3?.series[0]?.values).toEqual([7]);
+  });
+
+  it("slices 5,000 series to 100 before sorting so it parses quickly", () => {
+    const serXml = Array.from({ length: 5_000 }, (_, i) => {
+      const order = i === 4999 ? 0 : i + 1;
+      return `<c:ser><c:idx val="${i}"/><c:order val="${order}"/><c:val><c:numLit><c:pt idx="0"><c:v>${i}</c:v></c:pt></c:numLit></c:val></c:ser>`;
+    }).join("");
+    const xml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/>${serXml}</c:barChart></c:plotArea></c:chart>`);
+    const t0 = performance.now();
+    const chart = parseChartSpace(xml, { palette: defaultPalette });
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(chart?.series.length).toBe(100);
+    // Series 4999 had order=0, so if sliced to 100 BEFORE sorting, it was dropped.
+    expect(chart?.series[0]?.values[0]).not.toBe(4999);
+  });
+
+  it("caps parsed chart frames per slide at 20 and shows placeholders beyond that", () => {
+    const chartXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:val><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const frames = Array.from({ length: 200 }, (_, i) => `
+      <p:graphicFrame>
+        <p:nvGraphicFramePr><p:cNvPr id="${i + 2}" name="Chart ${i + 1}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+        <p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm>
+        <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart ${NS_C} r:id="rIdChart"/></a:graphicData></a:graphic>
+      </p:graphicFrame>`).join("");
+    const slide1 = `<?xml version="1.0" encoding="UTF-8"?><p:sld ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${frames}</p:spTree></p:cSld></p:sld>`;
+    const relsXml = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdChart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>`;
+    const bytes = zipSync({
+      "[Content_Types].xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`),
+      "_rels/.rels": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`),
+      "ppt/presentation.xml": strToU8(`<?xml version="1.0" encoding="UTF-8"?><p:presentation ${NS_A} ${NS_R} ${NS_P}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>`),
+      "ppt/_rels/presentation.xml.rels": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`),
+      "ppt/slides/slide1.xml": strToU8(slide1),
+      "ppt/slides/_rels/slide1.xml.rels": strToU8(relsXml),
+      "ppt/charts/chart1.xml": strToU8(chartXml),
+    });
+    const pres = parsePptx(bytes);
+    const charts = pres.slides[0]!.elements.filter((e) => e.type === "chart");
+    const placeholders = pres.slides[0]!.elements.filter((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart");
+    expect(charts.length).toBe(20);
+    expect(placeholders.length).toBe(180);
   });
 
   it("handles column-plus-line combo charts by either keeping labelled placeholder or preserving line series", () => {
