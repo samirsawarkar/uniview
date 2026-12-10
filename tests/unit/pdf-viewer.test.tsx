@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import PdfViewer from "../../src/viewers/PdfViewer";
+import { searchPdfDocument, MAX_SEARCH_HITS } from "../../src/viewers/pdf/pdf-helpers";
 import type { ViewerProps } from "../../src/viewers/types";
 
 class MockResizeObserver {
@@ -174,9 +175,9 @@ describe("PdfViewer", () => {
     });
     expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
 
-    const actualBtn = container.querySelector('button[title="Actual size (Ctrl+1)"]') as HTMLButtonElement;
+    const actualBtn = container.querySelector('button[title="Actual size"]') as HTMLButtonElement;
     act(() => actualBtn.click());
-    expect(container.querySelector('[data-testid="pdf-zoom-label"]')?.textContent).toBe("100%");
+    expect(container.querySelector('[data-testid="pdf-zoom-label"]')?.textContent).toBe("133%");
 
     const rotateBtn = container.querySelector('button[title="Rotate 90° clockwise"]') as HTMLButtonElement;
     expect(rotateBtn).not.toBeNull();
@@ -233,8 +234,12 @@ describe("PdfViewer", () => {
   it("renders clickable links (with confirm for external) and read-only form fields", async () => {
     const doc = makeMockDoc();
     mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true);
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
 
     const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
     await flush(50);
@@ -243,7 +248,7 @@ describe("PdfViewer", () => {
     expect(extLink).not.toBeNull();
     act(() => extLink.click());
     expect(confirmSpy).toHaveBeenCalled();
-    expect(openSpy).toHaveBeenCalledWith("https://example.com", "_blank", "noopener,noreferrer");
+    expect(writeText).toHaveBeenCalledWith("https://example.com");
 
     const field = container.querySelector('[aria-label="Form field: email (read-only)"]');
     expect(field).not.toBeNull();
@@ -273,6 +278,194 @@ describe("PdfViewer", () => {
     await flush(50);
 
     expect(container.querySelector('[data-testid="pdf-page-total"]')?.textContent).toBe("/ 3");
+    unmount();
+  });
+
+  it("composes page /Rotate 90 with user rotation in main view and thumbnails", async () => {
+    const getViewportSpy = vi.fn(({ scale, rotation = 0 }: { scale: number; rotation?: number }) => ({
+      width: (rotation % 180 === 90 ? 792 : 612) * scale,
+      height: (rotation % 180 === 90 ? 612 : 792) * scale,
+      transform: [scale, 0, 0, -scale, 0, 792 * scale],
+    }));
+    const doc = {
+      ...makeMockDoc({ numPages: 1 }),
+      getPage: vi.fn().mockResolvedValue({
+        rotate: 90,
+        getViewport: getViewportSpy,
+        render: () => ({ promise: Promise.resolve(), cancel: vi.fn() }),
+        streamTextContent: () => new ReadableStream(),
+        getTextContent: vi.fn().mockResolvedValue({ items: [] }),
+        getAnnotations: vi.fn().mockResolvedValue([]),
+      }),
+    };
+    mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
+
+    const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
+    await flush(50);
+
+    expect(getViewportSpy).toHaveBeenCalledWith(expect.objectContaining({ rotation: 90 }));
+
+    const sidebarBtn = container.querySelector('button[aria-label="Toggle sidebar"]') as HTMLButtonElement;
+    act(() => sidebarBtn.click());
+    await flush(20);
+    const thumbsTab = Array.from(container.querySelectorAll(".pdf-sidebar-tabs button")).find((b) => b.textContent === "Thumbnails") as HTMLButtonElement;
+    act(() => thumbsTab.click());
+    await flush(50);
+
+    expect(container.querySelector(".pdf-thumb img")).not.toBeNull();
+    expect(getViewportSpy).toHaveBeenCalledWith({ scale: 0.2, rotation: 90 });
+
+    const rotateBtn = container.querySelector('button[aria-label="Rotate 90° clockwise"]') as HTMLButtonElement;
+    act(() => rotateBtn.click());
+    await flush(50);
+    expect(getViewportSpy).toHaveBeenCalledWith(expect.objectContaining({ rotation: 180 }));
+    unmount();
+  });
+
+  it("finds words split across items and counts one hit per spanning match", async () => {
+    const doc = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getTextContent: vi.fn().mockResolvedValue({
+          items: [
+            { str: "hel", transform: [1, 0, 0, 1, 10, 100], width: 15, height: 12, hasEOL: false },
+            { str: "lo", transform: [1, 0, 0, 1, 25, 100], width: 10, height: 12, hasEOL: false },
+          ],
+        }),
+      }),
+    } as unknown as Parameters<typeof searchPdfDocument>[0];
+
+    const res = await searchPdfDocument(doc, "hello", { caseSensitive: false, wholeWord: false }, new Map());
+    expect(res.hits).toHaveLength(1);
+    expect(res.hits[0]?.page).toBe(1);
+  });
+
+  it("cancels search on abort and caps results at 10,000", async () => {
+    const ac = new AbortController();
+    const docCancel = {
+      numPages: 3,
+      getPage: vi.fn().mockImplementation(async (n: number) => {
+        if (n === 1) ac.abort();
+        return {
+          getTextContent: vi.fn().mockResolvedValue({
+            items: [{ str: "match", transform: [1, 0, 0, 1, 10, 100], width: 30, height: 12, hasEOL: false }],
+          }),
+        };
+      }),
+    } as unknown as Parameters<typeof searchPdfDocument>[0];
+
+    const cancelledRes = await searchPdfDocument(docCancel, "match", { caseSensitive: false, wholeWord: false }, new Map(), ac.signal);
+    expect(cancelledRes.hits.length).toBeLessThanOrEqual(1);
+
+    const manyItems = Array.from({ length: 10050 }, (_, i) => ({
+      str: "x",
+      transform: [1, 0, 0, 1, i * 5, 100],
+      width: 4,
+      height: 12,
+      hasEOL: true,
+    }));
+    const docCap = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getTextContent: vi.fn().mockResolvedValue({ items: manyItems }),
+      }),
+    } as unknown as Parameters<typeof searchPdfDocument>[0];
+
+    const cappedRes = await searchPdfDocument(docCap, "x", { caseSensitive: false, wholeWord: false }, new Map());
+    expect(cappedRes.hits).toHaveLength(MAX_SEARCH_HITS);
+    expect(cappedRes.capped).toBe(true);
+  });
+
+  it("ignores Ctrl+1/Ctrl+2, sets 100% actual size to 96/72, and ignores shortcuts when inactive", async () => {
+    const doc = makeMockDoc();
+    mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
+
+    const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
+    await flush(50);
+
+    const beforeZoom = container.querySelector('[data-testid="pdf-zoom-label"]')?.textContent;
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", ctrlKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", ctrlKey: true, bubbles: true }));
+    });
+    expect(container.querySelector('[data-testid="pdf-zoom-label"]')?.textContent).toBe(beforeZoom);
+
+    const actualBtn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent === "100%") as HTMLButtonElement;
+    act(() => actualBtn.click());
+    expect(container.querySelector('[data-testid="pdf-zoom-label"]')?.textContent).toBe("133%");
+    unmount();
+
+    const inactive = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={false} />);
+    await flush(50);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+    });
+    expect((inactive.container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("1");
+    inactive.unmount();
+  });
+
+  it("renders read-only form widget values and handles internal links", async () => {
+    const doc = makeMockDoc({
+      annotations: {
+        1: [
+          { subtype: "Widget", rect: [10, 10, 100, 30], fieldName: "email", fieldValue: "a@b.com" },
+          { subtype: "Widget", rect: [10, 40, 30, 60], fieldName: "agree", checkBox: true, fieldValue: "Yes" },
+          { subtype: "Link", rect: [10, 70, 100, 90], dest: [{ num: 2, gen: 0 }] },
+        ],
+      },
+    });
+    mockGetDocument.mockReturnValue({ promise: Promise.resolve(doc), destroy: vi.fn() });
+
+    const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
+    await flush(50);
+
+    expect(container.querySelector('[aria-label="Form field: email = a@b.com (read-only)"]')?.textContent).toBe("a@b.com");
+    expect(container.querySelector('[aria-label="Form field: agree = ☑ (read-only)"]')?.textContent).toBe("☑");
+
+    const intLink = container.querySelector('a[aria-label="Internal link"]') as HTMLAnchorElement;
+    act(() => intLink.click());
+    await flush(30);
+    expect((container.querySelector('input[aria-label="Current page"]') as HTMLInputElement).value).toBe("2");
+    unmount();
+  });
+
+  it("renders all pages before calling window.print and supports wrong-password retry", async () => {
+    const printSpy = vi.spyOn(window, "print").mockImplementation(() => {});
+    const doc = makeMockDoc({ numPages: 3 });
+    const err = new Error("Incorrect password");
+    err.name = "PasswordException";
+    mockGetDocument
+      .mockImplementationOnce(() => ({ promise: Promise.reject(err), destroy: vi.fn() }))
+      .mockImplementationOnce(() => ({ promise: Promise.reject(err), destroy: vi.fn() }))
+      .mockImplementationOnce(() => ({ promise: Promise.resolve(doc), destroy: vi.fn() }));
+
+    const { container, unmount } = mount(<PdfViewer source={makeSource()} detection={dummyDetection} onOpen={dummyOnOpen} onReady={vi.fn()} active={true} />);
+    await flush(50);
+
+    const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const submitPw = (pw: string) => {
+      const pwInput = container.querySelector('input[placeholder="Enter PDF password"]') as HTMLInputElement;
+      act(() => {
+        nativeSetter.call(pwInput, pw);
+        pwInput.dispatchEvent(new Event("input", { bubbles: true }));
+        pwInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+    };
+
+    submitPw("wrong");
+    await flush(50);
+    expect(container.querySelector('input[placeholder="Enter PDF password"]')).not.toBeNull();
+
+    submitPw("right");
+    await flush(50);
+    expect(container.querySelector('[data-testid="pdf-page-total"]')?.textContent).toBe("/ 3");
+
+    const printBtn = container.querySelector('button[aria-label="Print"]') as HTMLButtonElement;
+    act(() => printBtn.click());
+    await flush(100);
+
+    expect(printSpy).toHaveBeenCalledTimes(1);
+    expect(container.querySelectorAll(".pdf-print-page")).toHaveLength(3);
     unmount();
   });
 });

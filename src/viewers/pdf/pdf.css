@@ -16,8 +16,8 @@
   width: 240px;
   min-width: 200px;
   max-width: 320px;
-  border-right: 1px solid var(--border, #d0d7de);
-  background: var(--surface, var(--bg, #ffffff));
+  border-right: 1px solid var(--line, #dadce0);
+  background: var(--bg-2, #f1f3f4);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -26,7 +26,7 @@
 
 .pdf-sidebar-tabs {
   display: flex;
-  border-bottom: 1px solid var(--border, #d0d7de);
+  border-bottom: 1px solid var(--line, #dadce0);
   padding: 4px;
   gap: 4px;
 }
@@ -38,7 +38,7 @@
   border-radius: 4px;
   border: none;
   background: transparent;
-  color: var(--muted, #57606a);
+  color: var(--fg-2, #5f6368);
   cursor: pointer;
 }
 
@@ -102,7 +102,7 @@
   border-radius: 6px;
   background: transparent;
   cursor: pointer;
-  color: var(--muted, #57606a);
+  color: var(--fg-2, #5f6368);
   font-size: 11px;
 }
 
@@ -233,7 +233,7 @@
 .pdf-password-card p {
   margin: 0;
   font-size: 13px;
-  color: var(--muted, #57606a);
+  color: var(--fg-2, #5f6368);
 }
 
 .pdf-password-error {
@@ -278,4 +278,35 @@
     page-break-after: always;
     break-after: page;
   }
+
+  .pdf-body {
+    display: none !important;
+  }
+
+  .pdf-print-pages {
+    display: block !important;
+  }
+
+  .pdf-print-page {
+    display: block;
+    width: 100%;
+    height: auto;
+    page-break-after: always;
+    break-after: page;
+  }
+}
+
+.pdf-print-pages {
+  display: none;
+}
+
+.pdf-field-value {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--fg, #1f1f1f);
+  padding: 1px 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
 }

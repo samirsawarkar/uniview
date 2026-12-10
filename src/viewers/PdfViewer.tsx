@@ -132,7 +132,11 @@ function PdfDocument({
   const [hits, setHits] = useState<PdfSearchHit[]>([]);
   const [hitIndex, setHitIndex] = useState(0);
   const [searching, setSearching] = useState(false);
+  const [searchProgress, setSearchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [searchCapped, setSearchCapped] = useState(false);
   const [scannedNotice, setScannedNotice] = useState(false);
+  const [printing, setPrinting] = useState<{ done: number; total: number } | null>(null);
+  const [printCanvases, setPrintCanvases] = useState<string[]>([]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const pageInputRef = useRef<HTMLInputElement>(null);
@@ -143,7 +147,7 @@ function PdfDocument({
   useEffect(() => {
     let live = true;
     void doc.getPage(1).then((p) => {
-      const vp = p.getViewport({ scale: 1, rotation });
+      const vp = p.getViewport({ scale: 1, rotation: (p.rotate + rotation) % 360 });
       if (live) setBaseSize({ w: vp.width, h: vp.height });
     });
     return () => {
@@ -189,7 +193,7 @@ function PdfDocument({
       : zoom === "fit-page"
         ? fitPageScale
         : zoom === "actual"
-          ? 1
+          ? 96 / 72
           : zoom;
 
   const displayScale = preview ? preview.zoom : scale;
@@ -250,16 +254,24 @@ function PdfDocument({
         setHits([]);
         setHitIndex(0);
         setSearching(false);
+        setSearchProgress(null);
+        setSearchCapped(false);
         setScannedNotice(false);
         return;
       }
       setSearching(true);
+      setSearchProgress({ done: 0, total: doc.numPages });
+      setSearchCapped(false);
       setScannedNotice(false);
-      const res = await searchPdfDocument(doc, q, opts, textCache.current, ctrl.signal);
+      const res = await searchPdfDocument(doc, q, opts, textCache.current, ctrl.signal, (done, total) => {
+        if (!ctrl.signal.aborted) setSearchProgress({ done, total });
+      });
       if (ctrl.signal.aborted) return;
       setHits(res.hits);
       setHitIndex(0);
       setSearching(false);
+      setSearchProgress(null);
+      setSearchCapped(res.capped);
       setScannedNotice(res.isScanned);
       if (res.hits[0]) {
         goTo(res.hits[0].page);
@@ -267,6 +279,29 @@ function PdfDocument({
     },
     [doc, goTo],
   );
+
+  const handlePrint = useCallback(async () => {
+    if (printing) return;
+    setPrinting({ done: 0, total: doc.numPages });
+    const urls: string[] = [];
+    try {
+      for (let n = 1; n <= doc.numPages; n++) {
+        const p = await doc.getPage(n);
+        const vp = p.getViewport({ scale: 2, rotation: (p.rotate + rotation) % 360 });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.floor(vp.width));
+        canvas.height = Math.max(1, Math.floor(vp.height));
+        await p.render({ canvas, viewport: vp }).promise;
+        urls.push(canvas.toDataURL("image/png"));
+        setPrinting({ done: n, total: doc.numPages });
+      }
+      setPrintCanvases(urls);
+      await new Promise((r) => setTimeout(r, 0));
+      window.print();
+    } finally {
+      setPrinting(null);
+    }
+  }, [doc, printing, rotation]);
 
   const nextHit = useCallback(() => {
     const hit = hits[(hitIndex + 1) % hits.length];
@@ -303,19 +338,9 @@ function PdfDocument({
         pageInputRef.current?.select();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key === "1") {
-        e.preventDefault();
-        setZoom("actual");
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === "2") {
-        e.preventDefault();
-        setZoom("fit-page");
-        return;
-      }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        window.print();
+        void handlePrint();
         return;
       }
       if (e.key === "PageDown") {
@@ -362,8 +387,8 @@ function PdfDocument({
         <span className="muted" data-testid="pdf-zoom-label">{Math.round(displayScale * 100)}%</span>
         <button onClick={() => setZoom(Math.min(4, scale * 1.25))} aria-label="Zoom in" title="Zoom in (Ctrl +)">+</button>
         <button onClick={() => setZoom("fit-width")} className={zoom === "fit-width" && !preview ? "active" : ""} title="Fit width (Ctrl+0)">Fit width</button>
-        <button onClick={() => setZoom("fit-page")} className={zoom === "fit-page" && !preview ? "active" : ""} title="Fit page (Ctrl+2)">Fit page</button>
-        <button onClick={() => setZoom("actual")} className={zoom === "actual" && !preview ? "active" : ""} title="Actual size (Ctrl+1)">100%</button>
+        <button onClick={() => setZoom("fit-page")} className={zoom === "fit-page" && !preview ? "active" : ""} title="Fit page">Fit page</button>
+        <button onClick={() => setZoom("actual")} className={zoom === "actual" && !preview ? "active" : ""} title="Actual size">100%</button>
         <button onClick={() => setRotation((r) => (r + 90) % 360)} title="Rotate 90° clockwise" aria-label="Rotate 90° clockwise">↻</button>
         <span className="sep" />
         <span className="pdf-page-jump">
@@ -385,8 +410,25 @@ function PdfDocument({
           <span className="muted" data-testid="pdf-page-total">/ {doc.numPages}</span>
         </span>
         <Spacer />
+        {searching && searchProgress && (
+          <span className="muted small" data-testid="pdf-search-progress">
+            Searching {searchProgress.done}/{searchProgress.total}…
+          </span>
+        )}
+        {!searching && searchCapped && (
+          <span className="muted small" data-testid="pdf-search-capped">
+            10,000+ matches (capped)
+          </span>
+        )}
         {scannedNotice && <span className="muted small">Scanned PDF: text search unavailable</span>}
-        <button onClick={() => window.print()} title="Print (Ctrl+P)" aria-label="Print">Print</button>
+        <button
+          onClick={() => void handlePrint()}
+          disabled={printing !== null}
+          title="Print (Ctrl+P)"
+          aria-label="Print"
+        >
+          {printing ? `Preparing ${printing.done}/${printing.total}…` : "Print"}
+        </button>
         <button onClick={() => setFindOpen((o) => !o)} className={findOpen ? "active" : ""} title="Find (Ctrl+F)" aria-label="Find">Find</button>
       </Toolbar>
 
@@ -422,7 +464,7 @@ function PdfDocument({
               ) : (
                 <div className="pdf-thumbs">
                   {Array.from({ length: doc.numPages }, (_, i) => (
-                    <PdfThumbnail key={i} doc={doc} n={i + 1} active={page === i + 1} onSelect={goTo} />
+                    <PdfThumbnail key={i} doc={doc} n={i + 1} rotation={rotation} active={page === i + 1} onSelect={goTo} />
                   ))}
                 </div>
               )}
@@ -451,6 +493,13 @@ function PdfDocument({
           </div>
         </div>
       </div>
+      {printCanvases.length > 0 && (
+        <div className="pdf-print-pages" aria-hidden="true">
+          {printCanvases.map((src, i) => (
+            <img key={i} src={src} alt="" className="pdf-print-page" />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -478,16 +527,22 @@ function OutlineTree({ nodes, onSelect }: { nodes: PdfOutlineNode[]; onSelect: (
 function PdfThumbnail({
   doc,
   n,
+  rotation,
   active,
   onSelect,
 }: {
   doc: PDFDocumentProxy;
   n: number;
+  rotation: number;
   active: boolean;
   onSelect: (page: number) => void;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSrc(null);
+  }, [doc, n, rotation]);
 
   useEffect(() => {
     const el = ref.current;
@@ -499,7 +554,7 @@ function PdfThumbnail({
       void (async () => {
         const page = await doc.getPage(n);
         if (cancelled) return;
-        const vp = page.getViewport({ scale: 0.2 });
+        const vp = page.getViewport({ scale: 0.2, rotation: (page.rotate + rotation) % 360 });
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.floor(vp.width));
         canvas.height = Math.max(1, Math.floor(vp.height));
@@ -512,7 +567,7 @@ function PdfThumbnail({
       cancelled = true;
       io.disconnect();
     };
-  }, [doc, n, src]);
+  }, [doc, n, rotation, src]);
 
   return (
     <button ref={ref} className={`pdf-thumb${active ? " active" : ""}`} onClick={() => onSelect(n)}>
@@ -531,6 +586,7 @@ interface ProjectedAnnotation {
   url?: string;
   dest?: string | unknown[];
   fieldName?: string;
+  fieldValue?: string;
 }
 
 function PdfPage({
@@ -596,7 +652,7 @@ function PdfPage({
       const page = pageRef.current ?? (await doc.getPage(n));
       pageRef.current = page;
       if (cancelled) return;
-      const vp = page.getViewport({ scale, rotation });
+      const vp = page.getViewport({ scale, rotation: (page.rotate + rotation) % 360 });
       setSize({ w: vp.width / scale, h: vp.height / scale });
       setVpTransform(vp.transform);
       if (!canvas) return;
@@ -623,7 +679,22 @@ function PdfPage({
           if (a.subtype === "Link") {
             projected.push({ kind: "link", ...box, url: a.url, dest: a.dest });
           } else if (a.subtype === "Widget") {
-            projected.push({ kind: "widget", ...box, fieldName: a.fieldName || "Form field" });
+            let fieldValue = "";
+            if (a.checkBox || a.radioButton) {
+              const raw = a.buttonValue ?? a.fieldValue;
+              const checked = Boolean(raw && raw !== "Off" && (!a.exportValue || raw === a.exportValue));
+              fieldValue = a.radioButton ? (checked ? "◉" : "○") : (checked ? "☑" : "☐");
+            } else if (Array.isArray(a.fieldValue)) {
+              fieldValue = a.fieldValue.join(", ");
+            } else if (a.fieldValue != null) {
+              fieldValue = String(a.fieldValue);
+            }
+            projected.push({
+              kind: "widget",
+              ...box,
+              fieldName: a.fieldName || "Form field",
+              fieldValue,
+            });
           }
         }
         setAnnotations(projected);
@@ -682,9 +753,8 @@ function PdfPage({
                   if (a.url) {
                     const safe = safePptxLink(a.url);
                     if (!safe) return;
-                    if (window.confirm(`Open external link?\n${safe}`)) {
-                      const opened = window.open(safe, "_blank", "noopener,noreferrer");
-                      if (!opened) void navigator.clipboard?.writeText(safe).catch(() => {});
+                    if (window.confirm(`Copy external link URL to clipboard?\n${safe}`)) {
+                      void navigator.clipboard?.writeText(safe).catch(() => {});
                     }
                   } else if (a.dest) {
                     void resolveDestinationPage(doc, a.dest).then((p) => p && onGoTo(p));
@@ -695,10 +765,12 @@ function PdfPage({
               <div
                 key={idx}
                 className="pdf-field"
-                aria-label={`Form field: ${a.fieldName} (read-only)`}
-                title={`${a.fieldName} (read-only)`}
+                aria-label={`Form field: ${a.fieldName}${a.fieldValue ? ` = ${a.fieldValue}` : ""} (read-only)`}
+                title={`${a.fieldName}${a.fieldValue ? `: ${a.fieldValue}` : ""} (read-only)`}
                 style={{ left: a.left, top: a.top, width: a.width, height: a.height }}
-              />
+              >
+                {a.fieldValue && <span className="pdf-field-value">{a.fieldValue}</span>}
+              </div>
             ),
           )}
         </div>

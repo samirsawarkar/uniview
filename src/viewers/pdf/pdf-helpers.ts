@@ -97,11 +97,86 @@ export function projectRect(
   return { left, top, width, height };
 }
 
+export const MAX_SEARCH_HITS = 10_000;
+export const MAX_TEXT_CACHE_PAGES = 50;
+
 export interface CachedTextItem {
   str: string;
   transform: number[];
   width: number;
   height: number;
+  hasEOL?: boolean;
+}
+
+export function cacheGet(cache: Map<number, CachedTextItem[]>, page: number): CachedTextItem[] | undefined {
+  const val = cache.get(page);
+  if (val !== undefined) {
+    cache.delete(page);
+    cache.set(page, val);
+  }
+  return val;
+}
+
+export function cacheSet(
+  cache: Map<number, CachedTextItem[]>,
+  page: number,
+  items: CachedTextItem[],
+  maxPages = MAX_TEXT_CACHE_PAGES,
+): void {
+  if (cache.has(page)) cache.delete(page);
+  else if (cache.size >= maxPages) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(page, items);
+}
+
+function yieldToIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestIdleCallback === "function") {
+      requestIdleCallback(() => resolve(), { timeout: 50 });
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+export function buildPageSearchText(items: CachedTextItem[]): {
+  fullText: string;
+  bounds: { start: number; end: number; item: CachedTextItem }[];
+} {
+  const parts: string[] = [];
+  const bounds: { start: number; end: number; item: CachedTextItem }[] = [];
+  let cursor = 0;
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (i > 0) {
+      const prev = items[i - 1]!;
+      const prevEndsWs = /\s$/.test(prev.str);
+      const currStartsWs = /^\s/.test(item.str);
+      if (!prevEndsWs && !currStartsWs && prev.str.length > 0 && item.str.length > 0) {
+        const prevX = prev.transform[4] ?? 0;
+        const prevY = prev.transform[5] ?? 0;
+        const currX = item.transform[4] ?? 0;
+        const currY = item.transform[5] ?? 0;
+        const h = prev.height || 12;
+        const lineChanged = Math.abs(currY - prevY) > h * 0.5;
+        const hasGap = currX - (prevX + prev.width) > Math.max(2, h * 0.2);
+        if (prev.hasEOL || lineChanged || hasGap) {
+          parts.push(" ");
+          cursor += 1;
+        }
+      }
+    }
+    const start = cursor;
+    const end = start + item.str.length;
+    parts.push(item.str);
+    bounds.push({ start, end, item });
+    cursor = end;
+  }
+
+  return { fullText: parts.join(""), bounds };
 }
 
 export async function searchPdfDocument(
@@ -110,64 +185,93 @@ export async function searchPdfDocument(
   opts: { caseSensitive: boolean; wholeWord: boolean },
   cache: Map<number, CachedTextItem[]>,
   signal?: AbortSignal,
-): Promise<{ hits: PdfSearchHit[]; isScanned: boolean }> {
+  onProgress?: (done: number, total: number) => void,
+): Promise<{ hits: PdfSearchHit[]; isScanned: boolean; capped: boolean }> {
   const q = query.trim();
-  if (!q) return { hits: [], isScanned: false };
+  if (!q) return { hits: [], isScanned: false, capped: false };
 
   const hits: PdfSearchHit[] = [];
   let totalItems = 0;
+  let capped = false;
 
   for (let n = 1; n <= doc.numPages; n++) {
     if (signal?.aborted) break;
-    let items = cache.get(n);
+    let items = cacheGet(cache, n);
     if (!items) {
       const page = await doc.getPage(n);
+      if (signal?.aborted) break;
       const content = await page.getTextContent();
       items = content.items
-        .filter((it): it is typeof it & { str: string; transform: number[]; width: number; height: number } => "str" in it)
+        .filter((it): it is typeof it & { str: string; transform: number[]; width: number; height: number; hasEOL?: boolean } => "str" in it)
         .map((it) => ({
           str: it.str,
           transform: it.transform,
           width: it.width || 0,
           height: it.height || Math.hypot(it.transform[2], it.transform[3]) || 12,
+          hasEOL: Boolean(it.hasEOL),
         }));
-      cache.set(n, items);
+      cacheSet(cache, n, items);
     }
     totalItems += items.length;
 
-    const fullText = items.map((it) => it.str).join(" ");
+    const { fullText, bounds } = buildPageSearchText(items);
     const matches = findAll(fullText, q, opts);
-    if (matches.length === 0) continue;
 
-    // Map character offsets back to text items
-    const itemBounds: { start: number; end: number; item: CachedTextItem }[] = [];
-    let cursor = 0;
-    for (const item of items) {
-      const start = cursor;
-      const end = start + item.str.length;
-      itemBounds.push({ start, end, item });
-      cursor = end + 1; // +1 for the space joiner
-    }
-
+    // Linear merge of sorted matches against sorted item bounds; emit one hit per match.
+    let itemIdx = 0;
     for (const m of matches) {
-      for (const b of itemBounds) {
-        if (b.end <= m.start || b.start >= m.end) continue;
+      if (hits.length >= MAX_SEARCH_HITS) {
+        capped = true;
+        break;
+      }
+      while (itemIdx < bounds.length && bounds[itemIdx]!.end <= m.start) {
+        itemIdx++;
+      }
+      let scan = itemIdx;
+      let minLeft = Infinity;
+      let minTop = Infinity;
+      let maxRight = -Infinity;
+      let maxHeight = 0;
+      let matchedAny = false;
+
+      while (scan < bounds.length && bounds[scan]!.start < m.end) {
+        const b = bounds[scan]!;
         const { item } = b;
         const itemLen = Math.max(1, item.str.length);
         const charStart = Math.max(0, m.start - b.start);
         const charEnd = Math.min(itemLen, m.end - b.start);
         const fracStart = charStart / itemLen;
         const fracWidth = (charEnd - charStart) / itemLen;
+        const left = (item.transform[4] ?? 0) + item.width * fracStart;
+        const right = left + Math.max(4, item.width * fracWidth);
+        const top = item.transform[5] ?? 0;
+        minLeft = Math.min(minLeft, left);
+        minTop = Math.min(minTop, top);
+        maxRight = Math.max(maxRight, right);
+        maxHeight = Math.max(maxHeight, item.height || 12);
+        matchedAny = true;
+        scan++;
+      }
+
+      if (matchedAny) {
         hits.push({
           page: n,
-          left: (item.transform[4] ?? 0) + item.width * fracStart,
-          top: item.transform[5] ?? 0,
-          width: Math.max(4, item.width * fracWidth),
-          height: item.height || 12,
+          left: minLeft,
+          top: minTop,
+          width: Math.max(4, maxRight - minLeft),
+          height: maxHeight || 12,
         });
+        if (hits.length >= MAX_SEARCH_HITS) {
+          capped = true;
+          break;
+        }
       }
     }
+
+    onProgress?.(n, doc.numPages);
+    if (capped) break;
+    if (n < doc.numPages) await yieldToIdle();
   }
 
-  return { hits, isScanned: doc.numPages > 0 && totalItems === 0 };
+  return { hits, isScanned: doc.numPages > 0 && totalItems === 0, capped };
 }
