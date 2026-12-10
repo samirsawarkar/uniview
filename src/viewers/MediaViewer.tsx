@@ -128,6 +128,8 @@ function clamp(v: number, min: number, max: number): number {
 type MenuPanel = "closed" | "main" | "speed" | "subtitles" | "subtitleStyle" | "audio" | "chapters";
 
 const SUBTITLE_FILE_RE = /\.(?:srt|vtt|ass|ssa|webvtt)$/i;
+// Same ceiling as core/subtitles.ts; checked here so an oversized drop is refused before it is read.
+const MAX_SUBTITLE_BYTES = 20 * 1024 * 1024;
 
 /** The first dropped file that looks like a subtitle; anything else is left to the app's own drop handler. */
 function findSubtitleFile(files: FileList | File[] | null | undefined): File | null {
@@ -175,6 +177,8 @@ export default function MediaViewer({
   const [subTracks, setSubTracks] = useState<SubtitleTrack[]>([]);
   const [activeSubId, setActiveSubId] = useState<string | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
+  // Cues parsed from dropped/picked files have no bytes behind their id in services, so keep them here.
+  const [localCues, setLocalCues] = useState<Map<string, Cue[]>>(() => new Map());
 
   const [infoState, setInfoState] = useState<{ source: FileSource; info: MediaInfo | null } | null>(null);
   const [playlist, setPlaylist] = useState<FileSource[]>([]);
@@ -230,6 +234,7 @@ export default function MediaViewer({
   const lastTapRef = useRef<{ time: number; side: "left" | "right"; count: number } | null>(null);
   const lastPointerTypeRef = useRef<string>("mouse");
   const resumeCheckedRef = useRef(false);
+  const pendingSwitchRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
 
   const isVideo = detection.kind === "video";
   const rKey = useMemo(() => resumeKey(source), [source]);
@@ -253,10 +258,15 @@ export default function MediaViewer({
   }, []);
 
   const loadDroppedSubtitle = useCallback(async (file: File) => {
+    if (file.size > MAX_SUBTITLE_BYTES) {
+      flashBubble("This subtitle file is larger than 20 MB, the most UniView reads at once.");
+      return;
+    }
     try {
       const loaded = parseSubtitles(await file.arrayBuffer(), file.name);
       const id = `dropped:${file.name}:${Date.now()}`;
       setSubTracks((prev) => [...prev, { id, label: file.name, kind: "picked" }]);
+      setLocalCues((prev) => new Map(prev).set(id, loaded));
       setActiveSubId(id);
       setCues(loaded);
       setCaptionsOn(true);
@@ -296,6 +306,7 @@ export default function MediaViewer({
     setUpNextCountdown(null);
     setSubtitleDelay(0);
     setVideoSize(null);
+    setLocalCues(new Map());
 
     services
       .info(source)
@@ -625,6 +636,16 @@ export default function MediaViewer({
     setRawDuration(dur);
     if (el instanceof HTMLVideoElement && el.videoWidth > 0) {
       setVideoSize({ width: el.videoWidth, height: el.videoHeight });
+    }
+
+    // A source swap (audio-track switch, new stream) ran the load algorithm, which paused the
+    // element. Restore the clock and playback the user already had.
+    const pending = pendingSwitchRef.current;
+    if (pending) {
+      pendingSwitchRef.current = null;
+      void seekTo(pending.time).then(() => {
+        if (pending.wasPlaying) void mediaRef.current?.play();
+      });
     }
 
     if (!resumeCheckedRef.current) {
@@ -1183,7 +1204,7 @@ export default function MediaViewer({
                       type="button"
                       className="ytp-menu-item"
                       onClick={async () => {
-                        const loaded = await services.loadSubtitle(source, t.id);
+                        const loaded = localCues.get(t.id) ?? (await services.loadSubtitle(source, t.id));
                         setCues(loaded);
                         setActiveSubId(t.id);
                         setCaptionsOn(true);
@@ -1202,6 +1223,7 @@ export default function MediaViewer({
                       if (!picked) return;
                       const id = `picked-${Date.now()}`;
                       setSubTracks((prev) => [...prev, { id, label: picked.label, kind: "picked" }]);
+                      setLocalCues((prev) => new Map(prev).set(id, picked.cues));
                       setCues(picked.cues);
                       setActiveSubId(id);
                       setCaptionsOn(true);
@@ -1260,8 +1282,13 @@ export default function MediaViewer({
                       onClick={async () => {
                         setActiveAudioTrack(t.id);
                         if (services.stream) {
-                          const s = await services.stream(source, { start: displayTime, audioTrack: t.id });
-                          if (s) setStreamInfo(s);
+                          const at = displayTime;
+                          const wasPlaying = mediaRef.current ? !mediaRef.current.paused : !paused;
+                          const s = await services.stream(source, { start: at, audioTrack: t.id });
+                          if (s) {
+                            pendingSwitchRef.current = { time: at, wasPlaying };
+                            setStreamInfo(s);
+                          }
                         }
                         setMenuPanel("main");
                       }}

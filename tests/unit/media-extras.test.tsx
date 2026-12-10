@@ -289,6 +289,48 @@ describe("MediaViewer media extras", () => {
     expect(container.querySelector(".ytp-captions")?.textContent).toContain("Dropped line");
   });
 
+  it("refuses a subtitle file over 20 MB before reading it", async () => {
+    await renderPlayer();
+    const stage = container.querySelector(".ytp-stage") as HTMLElement;
+    const file = new File(["tiny"], "huge.srt", { type: "text/plain" });
+    Object.defineProperty(file, "size", { value: 50 * 1024 * 1024 });
+    const arrayBuffer = vi.fn(async () => new ArrayBuffer(0));
+    file.arrayBuffer = arrayBuffer;
+
+    await dropFiles(stage, [file]);
+
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(container.querySelector(".ytp-bubble")?.textContent ?? "").toContain("20 MB");
+  });
+
+  it("reselects a dropped subtitle from its parsed cues, not from services", async () => {
+    const loadSubtitle = vi.fn(async () => [] as { start: number; end: number; text: string }[]);
+    await renderPlayer({ services: makeFakeServices({ loadSubtitle }) });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 100);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    const srt = "1\n00:00:05,000 --> 00:00:10,000\nDropped line\n";
+    const stage = container.querySelector(".ytp-stage") as HTMLElement;
+    await dropFiles(stage, [new File([srt], "movie.srt", { type: "text/plain" })]);
+    act(() => {
+      video.currentTime = 6;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    expect(container.querySelector(".ytp-captions")?.textContent).toContain("Dropped line");
+
+    clickButton(container.querySelector('button[aria-label="Settings"]'));
+    clickButton(findButtonContaining("Subtitles"));
+    clickButton(findButton("Off"));
+    expect(container.querySelector(".ytp-captions")).toBeNull();
+
+    clickButton(findButtonContaining("movie.srt"));
+    await act(async () => { await Promise.resolve(); });
+
+    expect(loadSubtitle).not.toHaveBeenCalled();
+    expect(container.querySelector(".ytp-captions")?.textContent).toContain("Dropped line");
+  });
+
   it("reports a subtitle file that cannot be read instead of opening it as a tab", async () => {
     const onOpen = vi.fn();
     await renderPlayer({ onOpen });
@@ -376,6 +418,57 @@ describe("MediaViewer media extras", () => {
     expect(video.getAttribute("src")).toBe("uniview-media://track-2/42");
     expect(container.textContent).toContain("0:42 / 3:20");
     expect(container.textContent).not.toContain("1:24 / 3:20");
+  });
+
+  it("keeps playing at the same position after switching audio tracks during playback", async () => {
+    const streamMock = vi.fn(async (_s, opts: { start: number; audioTrack?: number }) => ({
+      url: `uniview-media://track-${opts.audioTrack ?? 0}/${opts.start}`,
+      startOffset: opts.start,
+      duration: 200,
+      mode: "remux" as const,
+    }));
+    const services = makeFakeServices({
+      info: async () => ({
+        duration: 200,
+        chapters: [],
+        audioTracks: [
+          { id: 1, label: "English" },
+          { id: 2, label: "Hindi" },
+        ],
+        stats: {},
+      }),
+      stream: streamMock,
+    });
+
+    await renderPlayer({ source: makeSource("tour.mkv", 4096), services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 200);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+    act(() => {
+      video.currentTime = 42;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    await act(async () => { await video.play(); });
+    const playSpy = video.play as ReturnType<typeof vi.fn>;
+    playSpy.mockClear();
+
+    clickButton(container.querySelector('button[aria-label="Settings"]'));
+    clickButton(findButtonContaining("Audio track"));
+    clickButton(findButton("Hindi"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    // The HTML media load algorithm pauses and rewinds the element when src is replaced.
+    act(() => {
+      video.pause();
+      video.currentTime = 0;
+      video.dispatchEvent(new Event("loadedmetadata"));
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    expect(playSpy).toHaveBeenCalledTimes(1);
+    expect(video.paused).toBe(false);
+    expect(video.currentTime).toBe(0);
+    expect(container.textContent).toContain("0:42 / 3:20");
   });
 
   it("shows a live stats overlay toggled with i and Ctrl+J", async () => {
