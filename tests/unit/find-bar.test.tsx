@@ -70,6 +70,16 @@ describe('text-search', () => {
     expect(findAll(many, 'a')).toHaveLength(10000);
   });
 
+  it('highlightRanges skips text hidden by a stylesheet class', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<style>.gone{display:none}.ghost{visibility:hidden}</style><p>alpha</p><p class="gone">alpha</p><p class="ghost">alpha</p>';
+    document.body.appendChild(root);
+    const { marks, clear } = highlightRanges(root, 'alpha');
+    expect(marks).toHaveLength(1);
+    clear();
+    root.remove();
+  });
+
   it('highlightRanges wraps hits, marks current, skips script/style, and clears cleanly', () => {
     const root = document.createElement('div');
     root.innerHTML = '<p>Alpha beta alpha</p><style>.alpha{}</style><script>const alpha=1;</script>';

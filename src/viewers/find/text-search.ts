@@ -83,11 +83,10 @@ interface TextSegment {
 }
 
 function isHiddenElement(el: HTMLElement): boolean {
-  return (
-    Boolean(el.hidden) ||
-    el.style?.display === 'none' ||
-    el.style?.visibility === 'hidden'
-  );
+  if (el.hidden) return true;
+  // Computed style also catches elements hidden by a stylesheet class, not only inline styles.
+  const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+  return style?.display === 'none' || style?.visibility === 'hidden';
 }
 
 export function highlightRanges(
