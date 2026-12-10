@@ -11,9 +11,15 @@ import {
   countWords,
   headingLevelOf,
   headingLevelsFromDoc,
+  lastIndexAtMost,
   visiblePage,
 } from "../../src/viewers/docx/layout";
+import { metafileToPng } from "../../src/viewers/metafile";
 import type { Detection, FileSource } from "../../src/core/types";
+
+vi.mock("../../src/viewers/metafile", () => ({
+  metafileToPng: vi.fn(async () => new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" })),
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 if (typeof globalThis.requestAnimationFrame === "undefined") {
@@ -23,16 +29,47 @@ if (typeof globalThis.requestAnimationFrame === "undefined") {
 
 const W_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
 
+function zipFiles(files: Record<string, string | Uint8Array>): Uint8Array {
+  return zipSync(Object.fromEntries(Object.entries(files).map(([name, data]) => [name, typeof data === "string" ? strToU8(data) : data])));
+}
+
+const ROOT_RELS = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`;
+
 function makeDocx(body: string): Uint8Array {
   const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS}><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
-  return zipSync({
-    "[Content_Types].xml": strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
-    ),
-    "_rels/.rels": strToU8(
-      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
-    ),
-    "word/document.xml": strToU8(documentXml),
+  return zipFiles({
+    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    "_rels/.rels": ROOT_RELS,
+    "word/document.xml": documentXml,
+  });
+}
+
+const COMMENTS_PART = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments ${W_NS}><w:comment w:id="0" w:author="Ada Lovelace" w:date="2026-01-01T00:00:00Z"><w:p><w:r><w:t>Please tighten this paragraph.</w:t></w:r></w:p></w:comment></w:comments>`;
+
+function makeCommentDocx(): Uint8Array {
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS}><w:body><w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Reviewed text</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
+  return zipFiles({
+    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>`,
+    "_rels/.rels": ROOT_RELS,
+    "word/document.xml": documentXml,
+    "word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdComments" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>`,
+    "word/comments.xml": COMMENTS_PART,
+  });
+}
+
+function pictureParagraph(relId: string): string {
+  return `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill><pic:spPr><a:xfrm><a:ext cx="914400" cy="914400"/></a:xfrm></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+}
+
+function makePictureDocx(): Uint8Array {
+  const documentXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>${pictureParagraph("rIdEmf")}${pictureParagraph("rIdWmf")}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:body></w:document>`;
+  return zipFiles({
+    "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="emf" ContentType="image/x-emf"/><Default Extension="wmf" ContentType="image/x-wmf"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    "_rels/.rels": ROOT_RELS,
+    "word/document.xml": documentXml,
+    "word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdEmf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.emf"/><Relationship Id="rIdWmf" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image2.wmf"/></Relationships>`,
+    "word/media/image1.emf": new Uint8Array([1, 2, 3]),
+    "word/media/image2.wmf": new Uint8Array([4, 5, 6]),
   });
 }
 
@@ -145,6 +182,13 @@ describe("docx layout helpers", () => {
     expect(visiblePage([rect(100, 500), rect(500, 900)], { top: 0, bottom: 600 })).toBe(0);
     expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 320)).toBe(1);
     expect(activeHeadingIndex([rect(10, 20), rect(300, 310)], 0)).toBe(0);
+  });
+
+  it("finds cached offsets with a binary search", () => {
+    expect(lastIndexAtMost([], 100)).toBe(0);
+    expect(lastIndexAtMost([10, 300, 600], 0)).toBe(0);
+    expect(lastIndexAtMost([10, 300, 600], 350)).toBe(1);
+    expect(lastIndexAtMost([10, 300, 600], 900)).toBe(2);
   });
 
   it("counts words and characters", () => {
@@ -292,13 +336,66 @@ describe("DocxViewer", () => {
     const sections = [...body.querySelectorAll("section.docx")] as HTMLElement[];
 
     scroller.getBoundingClientRect = () => rect(0, 700, 800, 700);
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 700 });
     sections[0]!.getBoundingClientRect = () => rect(-650, 50);
     sections[1]!.getBoundingClientRect = () => rect(50, 750);
 
     act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    act(() => {
       scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     await waitFor(() => view.container.textContent!.includes("Page 2 of 2"), "page 2");
+    view.unmount();
+  });
+
+  it("tracks the active heading from cached offsets while scrolling", async () => {
+    const { view } = await renderDocx();
+    const scroller = view.container.querySelector(".docx-scroll") as HTMLElement;
+    const body = view.container.querySelector('[data-testid="docx-body"]') as HTMLElement;
+    act(() => ([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Navigation") as HTMLButtonElement).click());
+
+    const headings = [...body.querySelectorAll<HTMLElement>("[data-docx-heading]")];
+    expect(headings).toHaveLength(2);
+    headings[0]!.getBoundingClientRect = () => rect(10, 30);
+    headings[1]!.getBoundingClientRect = () => rect(400, 420);
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 700 });
+
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    scroller.scrollTop = 410;
+    act(() => {
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await waitFor(() => view.container.querySelector("nav button.active")?.textContent === "Second Page", "active heading");
+    view.unmount();
+  });
+
+  it("keeps layout reads bounded per scroll with 5,000 headings", async () => {
+    const manyHeadings = Array.from(
+      { length: 5000 },
+      (_, i) => `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Heading ${i}</w:t></w:r></w:p>`,
+    ).join("");
+    const view = mount(<DocxViewer source={makeSource(makeDocx(manyHeadings))} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "docx sections", 20000);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+
+    const scroller = view.container.querySelector(".docx-scroll") as HTMLElement;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 700 });
+    const rectReads = vi.spyOn(Element.prototype, "getBoundingClientRect");
+    for (let i = 0; i < 10; i += 1) {
+      act(() => {
+        scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 16));
+      });
+    }
+    expect(rectReads.mock.calls.length).toBeLessThanOrEqual(2);
     view.unmount();
   });
 
@@ -317,6 +414,36 @@ describe("DocxViewer", () => {
     expect(body.textContent).not.toContain("Removed text");
     const nextMarkup = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Markup") as HTMLButtonElement;
     expect(nextMarkup.getAttribute("aria-pressed")).toBe("false");
+    view.unmount();
+  });
+
+  it("renders comment markers and comment text, and hides them when markup is off", async () => {
+    const view = mount(<DocxViewer source={makeSource(makeCommentDocx(), "comments.docx")} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] section.docx'), "comment doc sections");
+    const body = view.container.querySelector('[data-testid="docx-body"]')!;
+
+    const popover = body.querySelector(".docx-comment-popover");
+    expect(popover).toBeTruthy();
+    expect(popover!.textContent).toContain("Ada Lovelace");
+    expect(popover!.textContent).toContain("Please tighten this paragraph.");
+    expect(body.querySelector(".docx-comment-ref")).toBeTruthy();
+
+    const markup = [...view.container.querySelectorAll("button")].find((b) => b.textContent === "Markup") as HTMLButtonElement;
+    act(() => markup.click());
+    await waitFor(() => !view.container.querySelector(".docx-comment-ref"), "comments hidden");
+    view.unmount();
+  });
+
+  it("renders EMF and WMF pictures through the shared metafile converter", async () => {
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:metafile-png") });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    const view = mount(<DocxViewer source={makeSource(makePictureDocx(), "pictures.docx")} detection={DOCX} onReady={() => {}} onOpen={() => {}} />);
+    await waitFor(() => !!view.container.querySelector('[data-testid="docx-body"] img'), "picture images");
+    const images = [...view.container.querySelectorAll<HTMLImageElement>('[data-testid="docx-body"] img')];
+    expect(images).toHaveLength(2);
+    await waitFor(() => images.every((img) => img.src.startsWith("blob:")), "metafile conversion");
+    expect(metafileToPng).toHaveBeenCalledWith(expect.any(Uint8Array), "emf");
+    expect(metafileToPng).toHaveBeenCalledWith(expect.any(Uint8Array), "wmf");
     view.unmount();
   });
 

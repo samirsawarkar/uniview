@@ -6,7 +6,7 @@ import { Loading, Spacer, Toolbar, readAllChecked, useLoad, useReady } from "./c
 import { FindBar } from "./find/FindBar";
 import { metafileToPng } from "./metafile";
 import { useZoomGestures } from "./zoom-gestures";
-import { activeHeadingIndex, collectOutline, countWords, headingLevelsFromDoc, visiblePage, type OutlineItem, type TextStats } from "./docx/layout";
+import { collectOutline, countWords, headingLevelsFromDoc, lastIndexAtMost, measureBounds, visiblePage, type Bounds, type OutlineItem, type TextStats } from "./docx/layout";
 import { useDomFind } from "./docx/use-dom-find";
 import type { ViewerProps } from "./types";
 import "./docx/docx.css";
@@ -60,6 +60,8 @@ export default function DocxViewer({ source, onReady, active = true }: ViewerPro
   const scrollFrame = useRef(0);
   const outlineRef = useRef<OutlineItem[]>([]);
   outlineRef.current = outline;
+  const pageBounds = useRef<Bounds[]>([]);
+  const headingTops = useRef<number[]>([]);
   const find = useDomFind(body, active);
   const { clear: clearFind, refresh: refreshFind } = find;
   useReady(rendered, onReady);
@@ -87,6 +89,8 @@ export default function DocxViewer({ source, onReady, active = true }: ViewerPro
     setPageCount(0);
     setOutline([]);
     setActiveHeading(0);
+    pageBounds.current = [];
+    headingTops.current = [];
     clearFind();
     renderAsync(data, bodyEl, stylesEl, {
       inWrapper: true,
@@ -150,17 +154,34 @@ export default function DocxViewer({ source, onReady, active = true }: ViewerPro
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active]);
 
+  /** Re-measure pages and headings only when layout changed, never per scroll frame. */
+  const measure = useCallback(() => {
+    const el = scroller.current;
+    const root = body.current;
+    if (!el || !root) return;
+    const originTop = el.getBoundingClientRect().top - el.scrollTop;
+    pageBounds.current = measureBounds(root.querySelectorAll("section.docx"), originTop);
+    headingTops.current = outlineRef.current.map((item) => item.el.getBoundingClientRect().top - originTop);
+  }, []);
+
+  useEffect(() => {
+    if (rendered) measure();
+  }, [rendered, outline, zoom, measure]);
+
+  useEffect(() => {
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [measure]);
+
   const onScroll = useCallback(() => {
     if (scrollFrame.current) return;
     scrollFrame.current = requestAnimationFrame(() => {
       scrollFrame.current = 0;
       const el = scroller.current;
       if (!el) return;
-      const view = el.getBoundingClientRect();
-      const sections = el.querySelectorAll("section.docx");
-      if (sections.length > 0) setPage(visiblePage(Array.from(sections, (s) => s.getBoundingClientRect()), view) + 1);
-      const items = outlineRef.current;
-      if (items.length > 0) setActiveHeading(activeHeadingIndex(items.map((item) => item.el.getBoundingClientRect()), view.top));
+      const top = el.scrollTop;
+      if (pageBounds.current.length > 0) setPage(visiblePage(pageBounds.current, { top, bottom: top + el.clientHeight }) + 1);
+      if (headingTops.current.length > 0) setActiveHeading(lastIndexAtMost(headingTops.current, top + 8));
     });
   }, []);
 

@@ -97,11 +97,38 @@ export function visiblePage(bounds: Bounds[], viewport: Bounds): number {
 
 /** Index of the last heading whose top edge has passed the top of the viewport. */
 export function activeHeadingIndex(bounds: Bounds[], viewportTop: number): number {
-  let active = 0;
-  bounds.forEach((b, index) => {
-    if (b.top <= viewportTop + 8) active = index;
+  return lastIndexAtMost(
+    bounds.map((b) => b.top),
+    viewportTop + 8,
+  );
+}
+
+/**
+ * Bounds of `elements` relative to a scroller's content origin, measured in one pass.
+ * Call only when layout changed (render, resize, zoom); scrolling must reuse the result.
+ */
+export function measureBounds(elements: Iterable<Element>, originTop: number): Bounds[] {
+  return Array.from(elements, (el) => {
+    const rect = el.getBoundingClientRect();
+    return { top: rect.top - originTop, bottom: rect.bottom - originTop };
   });
-  return active;
+}
+
+/** Index of the last value at or above `target` (0 when none). Input must be ascending. */
+export function lastIndexAtMost(values: readonly number[], target: number): number {
+  let low = 0;
+  let high = values.length - 1;
+  let found = 0;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    if (values[mid]! <= target) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return found;
 }
 
 export function countWords(text: string): TextStats {
