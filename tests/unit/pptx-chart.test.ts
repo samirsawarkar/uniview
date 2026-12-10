@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import { strToU8, zipSync } from "fflate";
+import { parseChartSpace } from "../../src/core/pptx-chart";
+import { parsePptx, type ChartEl, type PlaceholderEl } from "../../src/core/pptx";
+
+const NS_C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"';
+const NS_A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+const NS_R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const NS_P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+
+const wrapChart = (inner: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><c:chartSpace ${NS_C} ${NS_A} ${NS_R}>${inner}</c:chartSpace>`;
+
+const defaultPalette = ["#2563EB", "#DC2626", "#16A34A", "#CA8A04", "#9333EA", "#0891B2"];
+
+function makePptxWithChart(chartXml: string | null, chartTarget = "../charts/chart1.xml"): Uint8Array {
+  const rels = (items: [string, string, string][]) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
+      .map(([id, type, target]) => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/>`)
+      .join("")}</Relationships>`;
+
+  const slide1 = `<?xml version="1.0" encoding="UTF-8"?><p:sld ${NS_A} ${NS_R} ${NS_P}><p:cSld><p:spTree>
+    <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>
+    <p:graphicFrame>
+      <p:nvGraphicFramePr><p:cNvPr id="2" name="Chart 1"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+      <p:xfrm><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="3657600"/></p:xfrm>
+      <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
+        <c:chart ${NS_C} r:id="rIdChart"/>
+      </a:graphicData></a:graphic>
+    </p:graphicFrame>
+  </p:spTree></p:cSld></p:sld>`;
+
+  const files: Record<string, Uint8Array> = {
+    "[Content_Types].xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>`,
+    ),
+    "_rels/.rels": strToU8(rels([["rId1", "officeDocument", "ppt/presentation.xml"]])),
+    "ppt/presentation.xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8"?><p:presentation ${NS_A} ${NS_R} ${NS_P}><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/></p:presentation>`,
+    ),
+    "ppt/_rels/presentation.xml.rels": strToU8(rels([["rId1", "slide", "slides/slide1.xml"]])),
+    "ppt/slides/slide1.xml": strToU8(slide1),
+    "ppt/slides/_rels/slide1.xml.rels": strToU8(
+      chartXml ? rels([["rIdChart", "chart", chartTarget]]) : rels([]),
+    ),
+  };
+  if (chartXml) {
+    files["ppt/charts/chart1.xml"] = strToU8(chartXml);
+  }
+  return zipSync(files, { level: 6 });
+}
+
+describe("parseChartSpace", () => {
+  it("parses a clustered column chart with series, categories, axis titles, legend, data labels, and colors", () => {
+    const xml = wrapChart(`
+      <c:chart>
+        <c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Quarterly Revenue</a:t></a:r></a:p></c:rich></c:tx></c:title>
+        <c:plotArea>
+          <c:barChart>
+            <c:barDir val="col"/>
+            <c:grouping val="clustered"/>
+            <c:ser>
+              <c:idx val="0"/><c:order val="0"/>
+              <c:tx><c:strRef><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>2025</c:v></c:pt></c:strCache></c:strRef></c:tx>
+              <c:spPr><a:solidFill><a:srgbClr val="1D4ED8"/></a:solidFill></c:spPr>
+              <c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat>
+              <c:val><c:numRef><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>25</c:v></c:pt><c:pt idx="2"><c:v>18</c:v></c:pt></c:numCache></c:numRef></c:val>
+            </c:ser>
+            <c:ser>
+              <c:idx val="1"/><c:order val="1"/>
+              <c:tx><c:v>2026</c:v></c:tx>
+              <c:cat><c:strRef><c:strCache><c:ptCount val="3"/><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt><c:pt idx="2"><c:v>Q3</c:v></c:pt></c:strCache></c:strRef></c:cat>
+              <c:val><c:numRef><c:numCache><c:ptCount val="3"/><c:pt idx="0"><c:v>14</c:v></c:pt><c:pt idx="1"><c:v>30</c:v></c:pt><c:pt idx="2"><c:v>22</c:v></c:pt></c:numCache></c:numRef></c:val>
+            </c:ser>
+            <c:dLbls><c:showVal val="1"/></c:dLbls>
+          </c:barChart>
+          <c:catAx><c:axId val="1"/><c:axPos val="b"/><c:title><c:tx><c:rich><a:p><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title></c:catAx>
+          <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:title><c:tx><c:rich><a:p><a:r><a:t>USD (M)</a:t></a:r></a:p></c:rich></c:tx></c:title></c:valAx>
+        </c:plotArea>
+        <c:legend><c:legendPos val="b"/></c:legend>
+      </c:chart>
+    `);
+
+    const model = parseChartSpace(xml, { palette: defaultPalette });
+    expect(model).toBeDefined();
+    expect(model!.kind).toBe("column");
+    expect(model!.grouping).toBe("clustered");
+    expect(model!.title).toBe("Quarterly Revenue");
+    expect(model!.categories).toEqual(["Q1", "Q2", "Q3"]);
+    expect(model!.series).toHaveLength(2);
+    expect(model!.series[0]!.name).toBe("2025");
+    expect(model!.series[0]!.color).toBe("#1D4ED8");
+    expect(model!.series[0]!.values).toEqual([10, 25, 18]);
+    expect(model!.series[1]!.name).toBe("2026");
+    expect(model!.series[1]!.color).toBe("#DC2626"); // second palette color fallback
+    expect(model!.series[1]!.values).toEqual([14, 30, 22]);
+    expect(model!.catAxis?.title).toBe("Quarter");
+    expect(model!.valAxis?.title).toBe("USD (M)");
+    expect(model!.legendPos).toBe("b");
+    expect(model!.dataLabels?.showVal).toBe(true);
+  });
+
+  it("parses horizontal stacked bar chart and strCache numeric fallback", () => {
+    const xml = wrapChart(`
+      <c:chart>
+        <c:plotArea>
+          <c:barChart>
+            <c:barDir val="bar"/>
+            <c:grouping val="stacked"/>
+            <c:ser>
+              <c:idx val="0"/><c:order val="0"/>
+              <c:tx><c:v>East</c:v></c:tx>
+              <c:cat><c:numRef><c:numCache><c:pt idx="0"><c:v>2024</c:v></c:pt><c:pt idx="1"><c:v>2025</c:v></c:pt></c:numCache></c:numRef></c:cat>
+              <c:val><c:strRef><c:strCache><c:pt idx="0"><c:v>40</c:v></c:pt><c:pt idx="1"><c:v>60</c:v></c:pt></c:strCache></c:strRef></c:val>
+            </c:ser>
+          </c:barChart>
+        </c:plotArea>
+      </c:chart>
+    `);
+
+    const model = parseChartSpace(xml, { palette: defaultPalette });
+    expect(model?.kind).toBe("bar");
+    expect(model?.grouping).toBe("stacked");
+    expect(model?.categories).toEqual(["2024", "2025"]);
+    expect(model?.series[0]?.values).toEqual([40, 60]);
+  });
+
+  it("parses line, area, pie, doughnut, and scatter charts", () => {
+    const lineXml = wrapChart(`<c:chart><c:plotArea><c:lineChart><c:grouping val="standard"/><c:ser><c:idx val="0"/><c:tx><c:v>Users</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Jan</c:v></c:pt><c:pt idx="1"><c:v>Feb</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>100</c:v></c:pt><c:pt idx="1"><c:v>150</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart>`);
+    expect(parseChartSpace(lineXml, { palette: defaultPalette })?.kind).toBe("line");
+
+    const areaXml = wrapChart(`<c:chart><c:plotArea><c:areaChart><c:grouping val="stacked"/><c:ser><c:idx val="0"/><c:tx><c:v>Load</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>5</c:v></c:pt><c:pt idx="1"><c:v>9</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:areaChart></c:plotArea></c:chart>`);
+    const area = parseChartSpace(areaXml, { palette: defaultPalette });
+    expect(area?.kind).toBe("area");
+    expect(area?.grouping).toBe("stacked");
+
+    const pieXml = wrapChart(`<c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:tx><c:v>Share</c:v></c:tx><c:dPt><c:idx val="1"/><c:spPr><a:solidFill><a:srgbClr val="F97316"/></a:solidFill></c:spPr></c:dPt><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Desktop</c:v></c:pt><c:pt idx="1"><c:v>Mobile</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>70</c:v></c:pt><c:pt idx="1"><c:v>30</c:v></c:pt></c:numCache></c:numRef></c:val><c:dLbls><c:showPercent val="1"/></c:dLbls></c:ser></c:pieChart></c:plotArea></c:chart>`);
+    const pie = parseChartSpace(pieXml, { palette: defaultPalette });
+    expect(pie?.kind).toBe("pie");
+    expect(pie?.series[0]?.sliceColors?.[1]).toBe("#F97316");
+    expect(pie?.dataLabels?.showPercent).toBe(true);
+
+    const doughnutXml = wrapChart(`<c:chart><c:plotArea><c:doughnutChart><c:holeSize val="60"/><c:ser><c:idx val="0"/><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>A</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>100</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:doughnutChart></c:plotArea></c:chart>`);
+    const doughnut = parseChartSpace(doughnutXml, { palette: defaultPalette });
+    expect(doughnut?.kind).toBe("doughnut");
+    expect(doughnut?.holeSizePct).toBe(60);
+
+    const scatterXml = wrapChart(`<c:chart><c:plotArea><c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:idx val="0"/><c:tx><c:v>Points</c:v></c:tx><c:xVal><c:numRef><c:numCache><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3.5</c:v></c:pt></c:numCache></c:numRef></c:xVal><c:yVal><c:numLit><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>25</c:v></c:pt></c:numLit></c:yVal></c:ser></c:scatterChart></c:plotArea></c:chart>`);
+    const scatter = parseChartSpace(scatterXml, { palette: defaultPalette });
+    expect(scatter?.kind).toBe("scatter");
+    expect(scatter?.series[0]?.xValues).toEqual([1, 3.5]);
+    expect(scatter?.series[0]?.values).toEqual([10, 25]);
+  });
+
+  it("returns undefined for unsupported chart types such as radar or surface", () => {
+    const radarXml = wrapChart(`<c:chart><c:plotArea><c:radarChart><c:ser><c:idx val="0"/><c:val><c:numLit><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser></c:radarChart></c:plotArea></c:chart>`);
+    expect(parseChartSpace(radarXml, { palette: defaultPalette })).toBeUndefined();
+  });
+});
+
+describe("parsePptx chart integration", () => {
+  it("parses linked chart part into a ChartEl", () => {
+    const chartXml = wrapChart(`<c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser><c:idx val="0"/><c:tx><c:v>Sales</c:v></c:tx><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>42</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart></c:plotArea></c:chart>`);
+    const pres = parsePptx(makePptxWithChart(chartXml));
+    const el = pres.slides[0]!.elements.find((e): e is ChartEl => e.type === "chart");
+    expect(el).toBeDefined();
+    expect(el!.chart.kind).toBe("column");
+    expect(el!.chart.series[0]?.values).toEqual([42]);
+  });
+
+  it("keeps labelled Chart placeholder when chart part is unsupported or missing", () => {
+    const unsupported = wrapChart(`<c:chart><c:plotArea><c:stockChart/></c:plotArea></c:chart>`);
+    const pres1 = parsePptx(makePptxWithChart(unsupported));
+    expect(pres1.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart")).toBeDefined();
+
+    const pres2 = parsePptx(makePptxWithChart(null));
+    expect(pres2.slides[0]!.elements.find((e): e is PlaceholderEl => e.type === "placeholder" && e.label === "Chart")).toBeDefined();
+  });
+});
