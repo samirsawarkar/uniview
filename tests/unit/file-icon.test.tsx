@@ -21,7 +21,7 @@ function makeSource(overrides: Partial<FileSource> = {}): FileSource {
 }
 
 describe("main process uniview:file-icon", () => {
-  it("refuses unknown senders and unknown tokens, caches by ext+size except exe/lnk/ico/url", async () => {
+  it("refuses unknown senders/tokens, returns null for agent grants, shares cache by ext+size for normal files, and bypasses cache for per-file types", async () => {
     // @ts-expect-error plain ESM module without types
     const { GrantStore } = await import("../../electron/lib/core.mjs");
     // @ts-expect-error plain ESM module without types
@@ -30,8 +30,7 @@ describe("main process uniview:file-icon", () => {
     const grants = new GrantStore();
     const pdf1 = grants.grant("C:\\docs\\a.pdf", 100);
     const pdf2 = grants.grant("C:\\docs\\b.pdf", 200);
-    const exe1 = grants.grant("C:\\apps\\one.exe", 300);
-    const exe2 = grants.grant("C:\\apps\\two.exe", 400);
+    const agentToken = "c".repeat(32);
 
     const getFileIcon = vi.fn(async (p: string) => ({
       isEmpty: () => false,
@@ -40,7 +39,12 @@ describe("main process uniview:file-icon", () => {
 
     const handler = createFileIconHandler({
       grants,
-      appAgents: null,
+      appAgents: {
+        getGrant: (t: string, scope?: string) =>
+          t === agentToken && (!scope || scope === "scope-1")
+            ? { token: agentToken, canonical: "C:\\agent\\secret.pdf", size: 500, handle: {} }
+            : undefined,
+      },
       app: { getFileIcon },
       fromApp: (e: any) => e?.senderFrame?.url === "uniview://app/index.html",
       platform: "win32",
@@ -52,6 +56,12 @@ describe("main process uniview:file-icon", () => {
     await expect(Promise.resolve().then(() => handler(evilEvent, pdf1, "small"))).rejects.toThrow(/unknown sender/i);
     await expect(handler(appEvent, "0".repeat(32), "small")).rejects.toThrow(/unknown token/i);
 
+    // Agent-scoped tokens return null without touching getFileIcon (UI falls back to KindBadge)
+    expect(await handler(appEvent, agentToken, "small", "scope-1")).toBeNull();
+    expect(await handler(appEvent, agentToken, "small")).toBeNull();
+    expect(getFileIcon).not.toHaveBeenCalled();
+
+    // Normal extensions share the cached icon by ext + size
     const p1 = await handler(appEvent, pdf1, "small");
     const p2 = await handler(appEvent, pdf2, "small");
     expect(p1).toBeInstanceOf(Uint8Array);
@@ -63,12 +73,35 @@ describe("main process uniview:file-icon", () => {
     await handler(appEvent, pdf1, "normal");
     expect(getFileIcon).toHaveBeenCalledTimes(2);
 
-    // .exe is cached per-file, not by extension
-    const e1 = await handler(appEvent, exe1, "small");
-    const e2 = await handler(appEvent, exe2, "small");
-    expect(Buffer.from(e1!).toString()).toBe("png:C:\\apps\\one.exe");
-    expect(Buffer.from(e2!).toString()).toBe("png:C:\\apps\\two.exe");
-    expect(getFileIcon).toHaveBeenCalledTimes(4);
+    // Per-file icon extensions and extensionless files bypass cache and are fetched separately
+    const perFileCases = [
+      ["C:\\apps\\one.exe", "C:\\apps\\two.exe"],
+      ["C:\\links\\one.lnk", "C:\\links\\two.lnk"],
+      ["C:\\icons\\one.ico", "C:\\icons\\two.ico"],
+      ["C:\\links\\one.url", "C:\\links\\two.url"],
+      ["C:\\cursors\\one.cur", "C:\\cursors\\two.cur"],
+      ["C:\\cursors\\one.ani", "C:\\cursors\\two.ani"],
+      ["C:\\sys\\one.scr", "C:\\sys\\two.scr"],
+      ["C:\\sys\\one.cpl", "C:\\sys\\two.cpl"],
+      ["C:\\sys\\one.msc", "C:\\sys\\two.msc"],
+      ["C:\\apps\\one.appref-ms", "C:\\apps\\two.appref-ms"],
+      ["C:\\sys\\one.dll", "C:\\sys\\two.dll"],
+      ["C:\\repo\\README", "C:\\repo\\Makefile"],
+    ] as const;
+
+    let expectedCalls = 2;
+    for (const [path1, path2] of perFileCases) {
+      const t1 = grants.grant(path1, 300);
+      const t2 = grants.grant(path2, 400);
+      const r1 = await handler(appEvent, t1, "small");
+      const r2 = await handler(appEvent, t2, "small");
+      const r1Repeat = await handler(appEvent, t1, "small");
+      expectedCalls += 3;
+      expect(Buffer.from(r1!).toString()).toBe(`png:${path1}`);
+      expect(Buffer.from(r2!).toString()).toBe(`png:${path2}`);
+      expect(Buffer.from(r1Repeat!).toString()).toBe(`png:${path1}`);
+      expect(getFileIcon).toHaveBeenCalledTimes(expectedCalls);
+    }
   });
 });
 

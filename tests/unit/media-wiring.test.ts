@@ -376,7 +376,7 @@ describe("main process media IPC wiring", () => {
       duration: 90,
       mode: "remux",
     });
-    expect(s1.url).toMatch(/^uniview-media:\/\/[0-9a-f]{32}\/$/);
+    expect(s1.url).toMatch(/^uniview-media:\/\/[0-9a-f]{32}\/[0-9a-f]{32}\/$/);
 
     // Protocol serves stream with Content-Type and ignores Range
     const res1 = await ctrl.handleMediaProtocol(new Request(s1.url, { headers: { Range: "bytes=0-3" } }));
@@ -407,6 +407,77 @@ describe("main process media IPC wiring", () => {
     currentFfmpeg = ffmpeg;
     ctrl.killAll();
     expect(ffmpeg.killAll).toHaveBeenCalled();
+  });
+
+  it("binds streams to the creating webContents secret and revokes streams for the same token across windows", async () => {
+    const { PassThrough } = await import("node:stream");
+    // @ts-expect-error plain ESM module without types
+    const { GrantStore } = await import("../../electron/lib/core.mjs");
+    // @ts-expect-error plain ESM module without types
+    const { createMediaControllers } = await import("../../electron/main.mjs");
+
+    const grants = new GrantStore();
+    const tokenA = grants.grant("C:\\videos\\a.mkv", 5000);
+    const tokenB = grants.grant("C:\\videos\\b.mkv", 6000);
+    const kills: ReturnType<typeof vi.fn>[] = [];
+
+    const ffmpeg = {
+      probe: vi.fn(async () => ({
+        duration: 60,
+        formatName: "matroska,webm",
+        video: [{ index: 0, codec: "h264", width: 1280, height: 720, fps: 24, profile: "High", pixFmt: "yuv420p" }],
+        audio: [{ index: 1, codec: "aac", channels: 2, default: true }],
+        subtitles: [],
+        chapters: [],
+        tags: {},
+        hasCover: false,
+      })),
+      encoders: vi.fn(async () => []),
+      planPlayback: vi.fn(() => ({ mode: "remux", container: "mp4", video: "copy", audio: "aac" })),
+      stream: vi.fn(() => {
+        const s = new PassThrough();
+        s.end(Buffer.from("ftypmp42"));
+        const kill = vi.fn(() => { s.destroy(); });
+        kills.push(kill);
+        return { stream: s, contentType: "video/mp4", kill };
+      }),
+      extractSubtitle: vi.fn(),
+      killAll: vi.fn(),
+    };
+
+    const ctrl = createMediaControllers({
+      grants,
+      appAgents: null,
+      getFfmpeg: () => ffmpeg,
+      mediaFiles: { siblings: vi.fn(), sidecarSubtitles: vi.fn() },
+      dialog: { showOpenDialog: vi.fn() },
+      BrowserWindow: { fromWebContents: (wc: any) => ({ id: wc.winId }) },
+      fromApp: () => true,
+    });
+
+    const win1Event = { sender: { id: 101, winId: 1 }, senderFrame: { url: "uniview://app/index.html" } };
+    const win2Event = { sender: { id: 202, winId: 2 }, senderFrame: { url: "uniview://app/index.html" } };
+
+    // Window 1 creates stream for tokenA, Window 2 creates stream for tokenB
+    const sA1 = await ctrl.handlers["media:stream"]!(win1Event, tokenA, { start: 0, caps: { h264: true, aac: true, mp4: true } });
+    const sB2 = await ctrl.handlers["media:stream"]!(win2Event, tokenB, { start: 0, caps: { h264: true, aac: true, mp4: true } });
+    const parsedA1 = new URL(sA1.url);
+    const parsedB2 = new URL(sB2.url);
+    const win2Secret = parsedB2.pathname.replace(/^\/+|\/+$/g, "");
+    expect(win2Secret).toMatch(/^[0-9a-f]{32}$/);
+
+    // Another window's secret or missing secret cannot access win1's stream
+    expect((await ctrl.handleMediaProtocol(new Request(`uniview-media://${parsedA1.hostname}/`))).status).toBe(403);
+    expect((await ctrl.handleMediaProtocol(new Request(`uniview-media://${parsedA1.hostname}/${win2Secret}/`))).status).toBe(403);
+    expect((await ctrl.handleMediaProtocol(new Request(sA1.url))).status).toBe(200);
+
+    // Replacing a stream for tokenA from window 2 revokes window 1's stream for tokenA
+    const sA2 = await ctrl.handlers["media:stream"]!(win2Event, tokenA, { start: 5, caps: { h264: true, aac: true, mp4: true } });
+    expect(kills[0]).toHaveBeenCalledTimes(1);
+    expect((await ctrl.handleMediaProtocol(new Request(sA1.url))).status).toBe(403);
+    expect((await ctrl.handleMediaProtocol(new Request(sA2.url))).status).toBe(200);
+    // Unrelated stream in window 2 for tokenB remains intact
+    expect((await ctrl.handleMediaProtocol(new Request(sB2.url))).status).toBe(200);
   });
 
   it("picks subtitle files <= 20 MB and rejects oversized ones", async () => {

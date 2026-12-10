@@ -23,7 +23,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const DIST = join(here, "..", "dist");
 const MAX_READ = 512 * 1024 * 1024;
 const MAX_SUBTITLE_BYTES = 20 * 1024 * 1024;
-const PER_FILE_ICON_EXTS = new Set([".exe", ".lnk", ".ico", ".url"]);
+const PER_FILE_ICON_EXTS = new Set([
+  ".exe", ".lnk", ".ico", ".url", ".cur", ".ani", ".scr", ".cpl", ".msc", ".appref-ms", ".dll",
+]);
 const ICON_SIZES = new Set(["small", "normal", "large"]);
 export const CSP =
   "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: uniview-file:; " +
@@ -276,6 +278,7 @@ export function createMediaControllers({
   readFileBytes = readFile,
 }) {
   const streams = new Map();
+  const windowSecrets = new Map();
 
   function resolveGranted(token, scopeId) {
     if (typeof token !== "string" || !token) return null;
@@ -295,9 +298,18 @@ export function createMediaControllers({
     return winObj?.id ?? event.sender?.id ?? 0;
   }
 
-  function revokeStreamsForToken(windowId, token) {
+  function getWindowSecret(webContentsId, windowId) {
+    let rec = windowSecrets.get(webContentsId);
+    if (!rec) {
+      rec = { windowId, secret: randomBytes(16).toString("hex") };
+      windowSecrets.set(webContentsId, rec);
+    }
+    return rec.secret;
+  }
+
+  function revokeStreamsForToken(token) {
     for (const [id, entry] of streams.entries()) {
-      if (entry.windowId === windowId && entry.token === token) {
+      if (entry.token === token) {
         streams.delete(id);
         entry.handle?.kill?.();
       }
@@ -311,6 +323,9 @@ export function createMediaControllers({
         entry.handle?.kill?.();
       }
     }
+    for (const [wcId, rec] of windowSecrets.entries()) {
+      if (rec.windowId === windowId) windowSecrets.delete(wcId);
+    }
   }
 
   function killAll() {
@@ -318,6 +333,7 @@ export function createMediaControllers({
       entry.handle?.kill?.();
     }
     streams.clear();
+    windowSecrets.clear();
     resolveFfmpeg()?.killAll?.();
   }
 
@@ -452,7 +468,8 @@ export function createMediaControllers({
       if (!plan || plan.mode === "unsupported") return null;
 
       const windowId = resolveWindowId(event);
-      revokeStreamsForToken(windowId, token);
+      const webContentsId = event.sender?.id ?? windowId;
+      revokeStreamsForToken(token);
 
       const start = typeof opts?.start === "number" && Number.isFinite(opts.start) && opts.start > 0 ? opts.start : 0;
       const audioIndex = Number.isInteger(opts?.audioIndex) && opts.audioIndex >= 0 ? opts.audioIndex : undefined;
@@ -462,9 +479,13 @@ export function createMediaControllers({
           : probe.audio?.find((a) => a.default) ?? probe.audio?.[0];
 
       const streamId = randomBytes(16).toString("hex");
-      streams.set(streamId, {
+      const windowSecret = getWindowSecret(webContentsId, windowId);
+      const streamKey = `${streamId}:${windowSecret}`;
+      streams.set(streamKey, {
         streamId,
+        windowSecret,
         windowId,
+        webContentsId,
         token,
         filePath: resolved.path,
         start,
@@ -475,7 +496,7 @@ export function createMediaControllers({
       });
 
       return {
-        url: `uniview-media://${streamId}/`,
+        url: `uniview-media://${streamId}/${windowSecret}/`,
         startOffset: start,
         duration: probe.duration || 0,
         mode: plan.mode === "transcode" ? "transcode" : "remux",
@@ -502,12 +523,18 @@ export function createMediaControllers({
 
   function handleMediaProtocol(request) {
     let streamId = "";
+    let windowSecret = "";
     try {
-      streamId = new URL(request.url).hostname;
+      const parsed = new URL(request.url);
+      streamId = parsed.hostname;
+      windowSecret = parsed.pathname.replace(/^\/+|\/+$/g, "");
     } catch {
       return new Response("Bad Request", { status: 400 });
     }
-    const entry = /^[0-9a-f]{32}$/.test(streamId) ? streams.get(streamId) : undefined;
+    const entry =
+      /^[0-9a-f]{32}$/.test(streamId) && /^[0-9a-f]{32}$/.test(windowSecret)
+        ? streams.get(`${streamId}:${windowSecret}`)
+        : undefined;
     if (!entry) return new Response("Forbidden", { status: 403 });
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method Not Allowed", { status: 405 });
@@ -553,7 +580,6 @@ export function createFileIconHandler({
   appAgents,
   app: electronApp,
   fromApp: checkApp = fromApp,
-  platform = process.platform,
 }) {
   const cache = new Map();
   const MAX_CACHE = 500;
@@ -563,35 +589,37 @@ export function createFileIconHandler({
     const iconSize = typeof size === "string" && ICON_SIZES.has(size) ? size : null;
     if (!iconSize) throw new Error("Invalid icon size");
 
-    let filePath = null;
     if (scopeId) {
       const agentEntry = appAgents?.getGrant?.(token, String(scopeId));
-      if (agentEntry && agentEntry.handle) filePath = agentEntry.canonical;
-    } else {
-      const entry = grants.get(token);
-      if (entry && !entry.handle) filePath = entry.path;
-      else {
-        const agentEntry = appAgents?.getGrant?.(token);
-        if (agentEntry && agentEntry.handle) filePath = agentEntry.canonical;
-      }
+      if (agentEntry && agentEntry.handle) return null;
+      throw new Error("Request refused: unknown token");
     }
-    if (!filePath) throw new Error("Request refused: unknown token");
 
+    const entry = grants.get(token);
+    if (!entry) {
+      const agentEntry = appAgents?.getGrant?.(token);
+      if (agentEntry && agentEntry.handle) return null;
+      throw new Error("Request refused: unknown token");
+    }
+    if (entry.handle) return null;
+
+    const filePath = entry.path;
     const ext = extname(filePath).toLowerCase();
-    const perFile = PER_FILE_ICON_EXTS.has(ext) || !ext;
-    const normPath = platform === "win32" ? filePath.toLowerCase() : filePath;
-    const key = perFile ? `file:${normPath}|${iconSize}` : `ext:${ext}|${iconSize}`;
-    if (cache.has(key)) return cache.get(key);
+    const bypassCache = PER_FILE_ICON_EXTS.has(ext) || !ext;
+    const key = bypassCache ? "" : `${ext}|${iconSize}`;
+    if (!bypassCache && cache.has(key)) return cache.get(key);
 
     try {
       const img = await electronApp.getFileIcon(filePath, { size: iconSize });
       if (!img || img.isEmpty()) return null;
       const png = new Uint8Array(img.toPNG());
-      if (cache.size >= MAX_CACHE) {
-        const firstKey = cache.keys().next().value;
-        if (firstKey !== undefined) cache.delete(firstKey);
+      if (!bypassCache) {
+        if (cache.size >= MAX_CACHE) {
+          const firstKey = cache.keys().next().value;
+          if (firstKey !== undefined) cache.delete(firstKey);
+        }
+        cache.set(key, png);
       }
-      cache.set(key, png);
       return png;
     } catch {
       return null;
