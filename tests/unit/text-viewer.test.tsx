@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import TextViewer, { TEXT_PAGE } from "../../src/viewers/TextViewer";
+import TextViewer, { TEXT_CHUNK } from "../../src/viewers/TextViewer";
 import { canHighlight } from "../../src/viewers/highlight";
 import {
   buildLineStarts,
@@ -12,6 +12,7 @@ import {
   lineOfOffset,
   TEXT_ENCODINGS,
 } from "../../src/viewers/text/lines";
+import { MAX_LINE_CHARS, MAX_SCROLL_PX } from "../../src/viewers/text/VirtualText";
 import type { Detection, FileSource, FormatKind } from "../../src/core/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -54,6 +55,70 @@ function textSource(name: string, text: string): TestSource {
   return bytesSource(name, new TextEncoder().encode(text));
 }
 
+/**
+ * A synthetic file: `pattern` repeats for the whole size and `tail` overwrites the last bytes.
+ * Reads are generated on demand so a 50 MB file costs one chunk of memory, not 50 MB.
+ */
+function fillRange(p: Uint8Array, t: Uint8Array, size: number, start: number, end: number): Uint8Array {
+  const stop = Math.max(start, Math.min(end, size));
+  const out = new Uint8Array(stop - start);
+  let offset = 0;
+  let at = start % p.length;
+  while (offset < out.length) {
+    const n = Math.min(out.length - offset, p.length - at);
+    out.set(p.subarray(at, at + n), offset);
+    offset += n;
+    at = 0;
+  }
+  for (let i = Math.max(start, size - t.length); i < stop; i++) out[i - start] = t[i - (size - t.length)] ?? 0;
+  return out;
+}
+
+function patternSource(name: string, size: number, pattern: string, tail = "", delayMs = 0): TestSource {
+  const p = new TextEncoder().encode(pattern);
+  const t = new TextEncoder().encode(tail);
+  const reads: Array<{ start: number; end: number }> = [];
+  return {
+    id: name,
+    name,
+    size,
+    readAll: async () => Promise.reject(new Error("patternSource is range-only")),
+    readRange: async (start, end) => {
+      reads.push({ start, end });
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return fillRange(p, t, size, start, end).buffer as ArrayBuffer;
+    },
+    url: async () => "blob:test",
+    release: () => {},
+    reads,
+  };
+}
+
+/** Like patternSource, but every read past the first chunk waits for release(). */
+function gatedSource(name: string, size: number, pattern: string, tail = ""): TestSource & { release(): void } {
+  const p = new TextEncoder().encode(pattern);
+  const t = new TextEncoder().encode(tail);
+  const reads: Array<{ start: number; end: number }> = [];
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    id: name,
+    name,
+    size,
+    readAll: async () => Promise.reject(new Error("gatedSource is range-only")),
+    readRange: async (start, end) => {
+      reads.push({ start, end });
+      if (start >= TEXT_CHUNK) await gate;
+      return fillRange(p, t, size, start, end).buffer as ArrayBuffer;
+    },
+    url: async () => "blob:test",
+    release,
+    reads,
+  };
+}
+
 const views: Array<{ root: Root; container: HTMLElement }> = [];
 
 async function flush(ms = 0): Promise<void> {
@@ -62,11 +127,21 @@ async function flush(ms = 0): Promise<void> {
   });
 }
 
+async function waitFor(check: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (check()) return;
+    await flush(20);
+  }
+  throw new Error("timed out waiting for the viewer");
+}
+
 async function mount(
   source: FileSource,
   detection: Detection = TEXT_DETECTION,
   active = true,
   onFallback?: (kind: FormatKind) => void,
+  settleMs = 10,
 ) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -84,12 +159,13 @@ async function mount(
       />,
     );
   });
-  await flush(10);
+  await flush(settleMs);
   return {
     container,
     scroll: () => container.querySelector('[data-testid="text-scroll"]') as HTMLElement,
     status: () => container.querySelector(".uv-text-status")?.textContent ?? "",
     content: () => container.querySelector('[data-testid="text-content"]') as HTMLElement | null,
+    rows: () => container.querySelectorAll(".uv-text-row").length,
   };
 }
 
@@ -126,6 +202,11 @@ async function openFind(container: HTMLElement, query: string): Promise<HTMLInpu
 
 function findCount(container: HTMLElement): string | null {
   return container.querySelector(".uv-find-count")?.textContent ?? null;
+}
+
+function statusLine(status: string): number {
+  const match = status.match(/Ln (\d+)/);
+  return match ? Number(match[1]) : 0;
 }
 
 afterEach(async () => {
@@ -210,7 +291,8 @@ describe("TextViewer", () => {
     const source = textSource("notes.txt", "alpha\r\nbeta\r\n");
     const view = await mount(source);
 
-    expect(view.content()?.textContent).toBe("alpha\r\nbeta\r\n");
+    expect(view.content()?.textContent).toContain("alpha");
+    expect(view.content()?.textContent).toContain("beta");
     const status = view.status();
     expect(status).toContain("UTF-8");
     expect(status).toContain("CRLF");
@@ -227,6 +309,7 @@ describe("TextViewer", () => {
 
     act(() => wrapBtn.click());
     expect(wrapBtn.getAttribute("aria-pressed")).toBe("false");
+    await flush(10);
 
     const body = view.container.querySelector(".uv-text-body");
     expect(body).not.toBeNull();
@@ -235,14 +318,17 @@ describe("TextViewer", () => {
     expect(body?.querySelectorAll(".uv-text-ln").length).toBe(4);
 
     press("z", { altKey: true });
+    await flush(10);
     expect(wrapBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(view.container.querySelector(".uv-text-body")).toBeNull();
+    expect(view.container.querySelector(".uv-text-body")).not.toBeNull();
+    expect(view.container.querySelectorAll(".uv-text-row").length).toBeLessThanOrEqual(4);
   });
 
   it("toggles the line-number gutter", async () => {
     const view = await mount(textSource("a.txt", "one\ntwo"));
 
     act(() => button(view, "Wrap").click());
+    await flush(10);
     expect(view.container.querySelectorAll(".uv-text-ln").length).toBe(2);
 
     act(() => button(view, "123").click());
@@ -302,40 +388,162 @@ describe("TextViewer", () => {
     expect(view.container.querySelectorAll("mark.uv-find-hit").length).toBe(0);
   });
 
-  it("loads the whole file up to the paging cap and finds hits past the first page", async () => {
-    const filler = `${"x".repeat(699)}\n`.repeat(3000);
-    const source = textSource("big.log", `${filler}needle`);
+  it("shows the first lines of a 50 MB file before every chunk has been read", async () => {
+    const size = 50 * 1024 * 1024;
+    const line = "0123456789abcdef".repeat(4);
+    const pattern = `${`${line}\n`.repeat(15)}z`.padEnd(1024, "z");
+    const source = gatedSource("huge.log", size, pattern);
 
-    expect(source.size).toBeGreaterThan(TEXT_PAGE);
+    const view = await mount(source, TEXT_DETECTION, true, undefined, 20);
+
+    expect(source.reads.length).toBeLessThan(Math.ceil(size / TEXT_CHUNK));
+    expect(view.content()?.textContent).toContain(line);
+    expect(view.status()).toContain("Indexing");
+
+    source.release();
+    await waitFor(() => view.status().includes("50 MB") && !view.status().includes("Indexing"), 15_000);
+    expect(source.reads.length).toBeGreaterThan(1);
+    expect(view.rows()).toBeLessThan(500);
+  }, 30_000);
+
+  it("finds a needle beyond 64 MB at the end of the file", async () => {
+    const size = 66 * 1024 * 1024;
+    const line = "0123456789abcdef".repeat(4);
+    const pattern = `${`${line}\n`.repeat(15)}z`.padEnd(1024, "z");
+    const source = patternSource("beyond.log", size, pattern, "needle-at-the-end");
     const view = await mount(source);
 
-    expect(source.reads.length).toBe(2);
-    await openFind(view.container, "needle");
-    expect(findCount(view.container)).toBe("1 of 1");
-    expect(view.container.querySelector("mark.uv-find-current")).not.toBeNull();
+    await waitFor(() => !view.status().includes("Indexing"), 20_000);
+    await openFind(view.container, "needle-at-the-end");
+    await waitFor(() => findCount(view.container) === "1 of 1", 20_000);
+
+    expect(view.content()?.textContent).toContain("needle-at-the-end");
     expect(view.scroll().scrollTop).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("renders a 20 MB single line with bounded DOM", async () => {
+    const source = textSource("one-line.txt", "a".repeat(20 * 1024 * 1024));
+    const view = await mount(source);
+
+    await waitFor(() => view.status().includes("20 MB") && !view.status().includes("Indexing"), 15_000);
+
+    expect(view.rows()).toBe(1);
+    const text = view.content()?.textContent ?? "";
+    expect(text).toContain("line continues");
+    expect(text.length).toBeLessThan(MAX_LINE_CHARS + 100);
+  }, 30_000);
+
+  it("keeps the DOM bounded when wrap is toggled on a large file", async () => {
+    const size = 5 * 1024 * 1024;
+    const line = "0123456789abcdef".repeat(4);
+    const pattern = `${`${line}\n`.repeat(15)}z`.padEnd(1024, "z");
+    const view = await mount(patternSource("wrap.log", size, pattern));
+
+    await waitFor(() => !view.status().includes("Indexing"), 15_000);
+    act(() => button(view, "Wrap").click());
+    await flush(50);
+
+    expect(view.container.querySelector(".uv-text-body")).not.toBeNull();
+    expect(view.rows()).toBeGreaterThan(0);
+    expect(view.rows()).toBeLessThan(500);
+
+    act(() => press("End", { ctrlKey: true }));
+    await flush(50);
+    expect(view.rows()).toBeLessThan(500);
+  }, 30_000);
+
+  it("reaches the last line through the scaled scroll model on 5 million lines", async () => {
+    const size = 5_000_000 * 2;
+    const view = await mount(patternSource("five-million.txt", size, "x\n", "THE END\n"));
+
+    await waitFor(() => !view.status().includes("Indexing"), 15_000);
+    expect(Number(view.status().match(/(\d+) lines/)?.[1] ?? 0)).toBeGreaterThan(4_999_000);
+
+    act(() => press("End", { ctrlKey: true }));
+    await flush(100);
+
+    expect(view.scroll().scrollTop).toBeGreaterThan(MAX_SCROLL_PX - 2000);
+    expect(statusLine(view.status())).toBeGreaterThanOrEqual(4_999_000);
+    expect(view.content()?.textContent).toContain("THE END");
+    expect(view.rows()).toBeLessThan(500);
+  }, 30_000);
+
+  it("finds a multi-byte character split across the 4 MB read boundary", async () => {
+    const source = textSource("split.txt", `${"x".repeat(TEXT_CHUNK - 2)}😀tail`);
+
+    const view = await mount(source);
+    await waitFor(() => !view.status().includes("Indexing"), 15_000);
+    await openFind(view.container, "😀");
+    await waitFor(() => findCount(view.container) === "1 of 1", 5_000);
+
+    expect(view.container.querySelector(".uv-find-bar")).not.toBeNull();
+  }, 30_000);
+
+  it("indexes UTF-16 LE lines through the byte-level line index", async () => {
+    const text = "alpha\r\nbeta\r\n";
+    const bytes = new Uint8Array(2 + text.length * 2);
+    bytes[0] = 0xff;
+    bytes[1] = 0xfe;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      bytes[2 + i * 2] = code & 0xff;
+      bytes[3 + i * 2] = code >> 8;
+    }
+
+    const view = await mount(bytesSource("utf16.txt", bytes));
+    await waitFor(() => !view.status().includes("Indexing"), 5_000);
+
+    expect(view.content()?.textContent).toContain("alpha");
+    expect(view.content()?.textContent).toContain("beta");
+    expect(view.status()).toContain("UTF-16 LE");
+    expect(view.status()).toContain("CRLF");
   });
 
-  it("keeps a multi-byte character that straddles the page boundary", async () => {
-    const prefix = `${"x".repeat(699)}\n`.repeat(2995) + "a".repeat(651);
-    expect(new TextEncoder().encode(prefix).length).toBe(TEXT_PAGE - 1);
+  it("honours the whole-word find option", async () => {
+    const view = await mount(textSource("words.txt", "cat cats\ncat\n"));
 
-    const source = textSource("split.log", `${prefix}😀tail`);
-    expect(source.reads.length).toBe(0);
-    const view = await mount(source);
+    await openFind(view.container, "cat");
+    expect(findCount(view.container)).toBe("1 of 3");
 
-    expect(source.reads.length).toBe(2);
-    const input = await openFind(view.container, "😀");
-    expect(input.value).toBe("😀");
-    expect(findCount(view.container)).toBe("1 of 1");
-    expect(view.container.querySelector("mark.uv-find-current")?.textContent).toBe("😀");
+    const wholeWord = view.container.querySelector('button[aria-label="Whole word"]') as HTMLButtonElement;
+    act(() => wholeWord.click());
+    await flush(250);
+
+    expect(findCount(view.container)).toBe("1 of 2");
+  });
+
+  it("reports the exact line of a hit found across a chunk boundary", async () => {
+    const size = 5 * 1024 * 1024;
+    const line = "0123456789abcdef".repeat(4);
+    const pattern = `${`${line}\n`.repeat(15)}z`.padEnd(1024, "z");
+    const view = await mount(patternSource("line-check.log", size, pattern, "needle-at-the-end"));
+
+    await waitFor(() => !view.status().includes("Indexing"), 15_000);
+    await openFind(view.container, "needle-at-the-end");
+    await waitFor(() => findCount(view.container) === "1 of 1", 15_000);
+
+    // 15 newlines per 1 KB block, 5 * 1024 blocks, plus the line holding the tail.
+    expect(view.status()).toContain("Ln 76801");
+    expect(view.content()?.textContent).toContain("needle-at-the-end");
+  }, 30_000);
+
+  it("marks a find match that spans syntax-highlighting token boundaries", async () => {
+    const view = await mount(textSource("tokens.js", "const total = alpha + beta;\n"), JS_DETECTION);
+
+    const input = await openFind(view.container, "total = alpha");
+    await waitFor(() => findCount(view.container) === "1 of 1", 5_000);
+
+    const mark = view.container.querySelector("mark.uv-find-hit") as HTMLElement | null;
+    expect(mark?.textContent).toBe("total = alpha");
+    expect(view.container.querySelector("mark.uv-find-current")).not.toBeNull();
+    expect(input.value).toBe("total = alpha");
   });
 
   it("reopens the file with a chosen encoding", async () => {
     const source = bytesSource("enc.txt", new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x21]));
     const view = await mount(source);
 
-    expect(view.content()?.textContent).toBe("café!");
+    expect(view.content()?.textContent).toContain("café!");
     expect(view.status()).toContain("(guessed)");
 
     const select = view.container.querySelector(
@@ -378,7 +586,6 @@ describe("TextViewer", () => {
   it("keeps syntax highlighting for known languages", async () => {
     const view = await mount(textSource("a.js", "const x = 1;\n"), JS_DETECTION);
 
-    expect(view.container.querySelector("pre.hljs")).not.toBeNull();
     expect(view.container.querySelector(".hljs-keyword")?.textContent).toBe("const");
   });
 });

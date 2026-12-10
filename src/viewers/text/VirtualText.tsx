@@ -1,104 +1,163 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
-import type { TextRange } from "../find/text-search";
-import { lineOfOffset } from "./lines";
+import { highlightLine } from "../highlight";
+import { MAX_LINE_CHARS, type FindHit, type LineText } from "./text-engine";
 
-/** Fixed row height in CSS pixels; the status bar and scroll maths share it. */
+export { MAX_LINE_CHARS } from "./text-engine";
+
+/** Fixed row height in CSS pixels for unwrapped lines; the status bar and scroll maths share it. */
 export const ROW_HEIGHT = 20;
-const WINDOW_ROWS = 400;
-// ponytail: one layout pixel per row; a 50 MB file of under-25-character lines can pass Chrome's
-// ~33M px layout limit. Scale the spacer proportionally if such logs become common.
+/** Above this the scrollbar switches to a scaled model, well under Chromium's ~33M px layout limit. */
+export const MAX_SCROLL_PX = 10_000_000;
+const OVERSCAN = 40;
+const WRAP_CHARS_ESTIMATE = 110;
 
-
-export interface VirtualTextProps {
-  text: string;
-  starts: Uint32Array;
-  hits: TextRange[];
-  currentHit: number;
-  zoom: number;
-  scrollTop: number;
-  numbers: boolean;
-}
-
-interface HitAtLine {
-  start: number;
-  end: number;
+interface LineHit {
+  col: number;
+  length: number;
   index: number;
 }
 
-/** Windowed plain-text rows: a spacer of the full height plus the rows near the viewport. */
-export function VirtualText({ text, starts, hits, currentHit, zoom, scrollTop, numbers }: VirtualTextProps) {
-  const lineCount = starts.length;
-  const rowPx = ROW_HEIGHT * Math.max(zoom, 0.01);
-  const first = Math.max(0, Math.floor(scrollTop / rowPx) - 100);
-  const last = Math.min(lineCount, first + WINDOW_ROWS);
+export interface VirtualTextProps {
+  lineCount: number;
+  /** Decoded lines around the viewport, keyed by 0-based line number. */
+  lines: Map<number, LineText>;
+  hits: FindHit[];
+  currentHit: number;
+  zoom: number;
+  scrollTop: number;
+  /** 0-based line under the top of the viewport. */
+  topLine: number;
+  numbers: boolean;
+  wrap: boolean;
+  language?: string;
+  /** Full spacer height; MAX_SCROLL_PX when the scroll model is scaled. */
+  bodyHeight: number;
+  scaled: boolean;
+  viewportRows: number;
+}
 
+/**
+ * Windowed rows. Only the lines near the viewport reach the DOM, each line is capped at
+ * MAX_LINE_CHARS, and wrap mode stacks estimated heights instead of laying out the whole file.
+ */
+export function VirtualText({
+  lineCount,
+  lines,
+  hits,
+  currentHit,
+  zoom,
+  scrollTop,
+  topLine,
+  numbers,
+  wrap,
+  language,
+  bodyHeight,
+  scaled,
+  viewportRows,
+}: VirtualTextProps) {
   const byLine = useMemo(() => {
-    const map = new Map<number, HitAtLine[]>();
+    const map = new Map<number, LineHit[]>();
     hits.forEach((hit, index) => {
-      const lastChar = hit.end > hit.start ? hit.end - 1 : hit.start;
-      const from = lineOfOffset(starts, hit.start);
-      const to = lineOfOffset(starts, lastChar);
-      for (let line = from; line <= to; line++) {
-        const list = map.get(line) ?? [];
-        list.push({ start: hit.start, end: hit.end, index });
-        map.set(line, list);
-      }
+      const list = map.get(hit.line);
+      const entry = { col: hit.col, length: hit.length, index };
+      if (list) list.push(entry);
+      else map.set(hit.line, [entry]);
     });
     return map;
-  }, [hits, starts]);
+  }, [hits]);
 
+  const first = Math.max(0, topLine - OVERSCAN);
+  const windowRows = wrap ? viewportRows * 2 + OVERSCAN : viewportRows + OVERSCAN;
+  const last = Math.min(lineCount, Math.max(topLine + windowRows, first + 1));
   const digits = String(lineCount).length;
   const numberWidth = `calc(${digits}ch + 22px)`;
 
+  const heightOf = (line: number): number => {
+    if (!wrap) return ROW_HEIGHT;
+    const text = lines.get(line)?.text;
+    return Math.max(1, Math.ceil((text?.length ?? 0) / WRAP_CHARS_ESTIMATE)) * ROW_HEIGHT;
+  };
+
+  let above = 0;
+  if (wrap) {
+    for (let line = first; line < topLine; line++) above += heightOf(line);
+  }
+
+  // Rows live in zoomed content coordinates, while scrollTop is in outer pixels.
+  const localScroll = scrollTop / Math.max(zoom, 0.01);
+  let top = wrap
+    ? localScroll - above
+    : scaled
+      ? localScroll - (topLine - first) * ROW_HEIGHT
+      : first * ROW_HEIGHT;
+
   const rows: ReactNode[] = [];
   for (let line = first; line < last; line++) {
-    const start = starts[line] ?? 0;
-    const nextStart = line + 1 < lineCount ? (starts[line + 1] ?? text.length) : text.length;
-    let end = nextStart;
-    if (end > start && text.charCodeAt(end - 1) === 10) end--;
-    if (end > start && text.charCodeAt(end - 1) === 13) end--;
+    const item = lines.get(line);
+    const text = item?.text ?? "";
+    const truncated = item?.truncated ?? false;
+    const lineHits = byLine.get(line);
 
-    const lineHits = byLine.get(line) ?? [];
-    const parts: ReactNode[] = [];
-    let cursor = start;
-    for (const hit of lineHits) {
-      const hitStart = Math.max(hit.start, start);
-      const hitEnd = Math.min(hit.end, end);
-      if (hitEnd <= cursor) continue;
-      if (hitStart > cursor) parts.push(text.slice(cursor, hitStart));
-      parts.push(
-        <mark
-          key={hit.index}
-          className={`uv-find-hit${hit.index === currentHit ? " uv-find-current" : ""}`}
-        >
-          {text.slice(hitStart, hitEnd)}
-        </mark>,
-      );
-      cursor = hitEnd;
+    let content: ReactNode;
+    if (lineHits && lineHits.length > 0) {
+      // shortcut: a hit past MAX_LINE_CHARS in one huge line is counted and jumped to by line,
+      // but only hits inside the rendered segment can be marked. Fetch a segment at the hit
+      // column if find inside multi-megabyte single lines becomes a common workflow.
+      const parts: ReactNode[] = [];
+      let cursor = 0;
+      for (const hit of lineHits) {
+        const start = Math.max(cursor, Math.max(0, hit.col - 1));
+        const end = Math.min(text.length, start + hit.length);
+        if (end <= cursor) continue;
+        if (start > cursor) parts.push(text.slice(cursor, start));
+        parts.push(
+          <mark
+            key={hit.index}
+            className={`uv-find-hit${hit.index === currentHit ? " uv-find-current" : ""}`}
+          >
+            {text.slice(start, end)}
+          </mark>,
+        );
+        cursor = end;
+      }
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      content = parts;
+    } else {
+      const html = !truncated && text ? highlightLine(text, language) : null;
+      content = html !== null ? <span dangerouslySetInnerHTML={{ __html: html }} /> : text;
     }
-    if (cursor < end) parts.push(text.slice(cursor, end));
 
+    const lineHeight = heightOf(line);
     rows.push(
       <div
-        className="uv-text-row"
+        className={`uv-text-row${wrap ? " wrap" : ""}`}
         key={line}
-        style={{ top: line * ROW_HEIGHT, height: ROW_HEIGHT }}
+        style={{ top, height: wrap ? lineHeight : ROW_HEIGHT }}
       >
         {numbers ? (
           <span className="uv-text-ln" style={{ width: numberWidth }} aria-hidden="true">
             {line + 1}
           </span>
         ) : null}
-        <span className="uv-text-line">{parts.length > 0 ? parts : "\u00a0"}</span>
+        <span className="uv-text-line">
+          {content}
+          {truncated ? (
+            <span className="uv-text-more" title="Line continues beyond this segment">
+              {" "}… line continues
+            </span>
+          ) : null}
+          {!text && !truncated ? "\u00a0" : null}
+        </span>
       </div>,
     );
+    top += lineHeight;
   }
 
   return (
     <div
       className="uv-text-body"
       data-testid="text-content"
-      style={{ height: lineCount * ROW_HEIGHT } as CSSProperties}
+      style={{ height: bodyHeight } as CSSProperties}
     >
       {rows}
     </div>

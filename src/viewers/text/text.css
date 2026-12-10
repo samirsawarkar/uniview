@@ -41,6 +41,24 @@
   padding: 0 16px 0 10px;
 }
 
+.uv-text-row.wrap {
+  width: 100%;
+  min-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.uv-text-row.wrap .uv-text-line {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-right: 16px;
+}
+
+.uv-text-more {
+  color: var(--fg-2);
+  font-style: italic;
+}
+
 .text-viewer .code {
   tab-size: 4;
 }
