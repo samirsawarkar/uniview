@@ -35,13 +35,31 @@ function macroBody(content: string, name: "customInstall" | "customUnInstall"): 
   return match![1]!;
 }
 
+function registerMacro(content: string): string {
+  const match = content.match(/!macro UniViewRegisterExt[^\n]*\n([\s\S]*?)!macroend/);
+  expect(match, "build/installer.nsh must define the UniViewRegisterExt macro").toBeTruthy();
+  return match![1]!;
+}
+
 function blockMarkers(body: string): string[] {
   return [...body.matchAll(/^ {2}; \.([a-z0-9]+) \(([a-z]+)\)$/gm)].map((m) => m[1]!);
 }
 
+interface Registration {
+  ext: string;
+  family: string;
+  typeName: string;
+}
+
+function registrations(install: string): Registration[] {
+  return [...install.matchAll(/^ {2}!insertmacro UniViewRegisterExt ([a-z0-9]+) ([a-z]+) "([^"]+)"$/gm)].map(
+    (m) => ({ ext: m[1]!, family: m[2]!, typeName: m[3]! })
+  );
+}
+
 function generateInto(dir: string): string {
   const out = path.join(dir, "installer.nsh");
-  execFileSync(process.execPath, [path.join(ROOT, "scripts", "gen-installer-nsh.mjs"), out], {
+  execFileSync(process.execPath, [path.join(ROOT, "scripts", "gen-installer-nsh.mjs"), "--out", out], {
     cwd: ROOT,
     stdio: "pipe",
   });
@@ -64,61 +82,108 @@ describe("installer.nsh generator", () => {
     expect(readFileSync(INSTALLER, "utf8")).toBe(generated);
   });
 
-  it("writes one block per extension in install and uninstall", () => {
+  it("rejects unknown arguments instead of writing a file named after them", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "uniview-installer-"));
+    try {
+      expect(() =>
+        execFileSync(process.execPath, [path.join(ROOT, "scripts", "gen-installer-nsh.mjs"), "--help"], {
+          cwd: dir,
+          stdio: "pipe",
+        })
+      ).toThrow();
+      expect(readdirSync(dir)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("defines one registration macro and registers every extension with it", () => {
+    expect(count(generated, "!macro UniViewRegisterExt EXT FAMILY TYPE_NAME")).toBe(1);
     const install = macroBody(generated, "customInstall");
-    const uninstall = macroBody(generated, "customUnInstall");
     expect(blockMarkers(install)).toEqual(EXTENSIONS);
-    expect(blockMarkers(uninstall)).toEqual(EXTENSIONS);
+    expect(registrations(install).map((registration) => registration.ext)).toEqual(EXTENSIONS);
+  });
+
+  it("writes one uninstall block per extension", () => {
+    expect(blockMarkers(macroBody(generated, "customUnInstall"))).toEqual(EXTENSIONS);
   });
 
   it("reads the previous owner from UserChoice then HKCR and ignores UniView classes", () => {
-    const install = macroBody(generated, "customInstall");
-    for (const ext of EXTENSIONS) {
-      expect(install, ext).toContain(
-        `ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${ext}\\UserChoice" "ProgId"`
-      );
-      expect(install, ext).toContain(`ReadRegStr $0 HKCR ".${ext}" ""`);
-    }
-    expect(count(install, "StrCpy $1 $0 8")).toBe(EXTENSIONS.length);
-    expect(count(install, 'StrCmp $1 "UniView."')).toBe(EXTENSIONS.length);
+    const register = registerMacro(generated);
+    expect(register).toContain(
+      'ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${EXT}\\UserChoice" "ProgId"'
+    );
+    expect(register).toContain('ReadRegStr $0 HKCR ".${EXT}" ""');
+    expect(count(register, "StrCpy $1 $0 8")).toBe(2);
+    expect(count(register, 'StrCmp $1 "UniView."')).toBe(2);
   });
 
-  it("copies the previous handler icon and writes fallbacks as REG_EXPAND_SZ", () => {
-    const install = macroBody(generated, "customInstall");
-    expect(count(install, 'ReadRegStr $2 HKCR "$0\\DefaultIcon" ""')).toBe(EXTENSIONS.length);
-    expect(count(install, 'StrCmp $2 "%1"')).toBe(EXTENSIONS.length);
-    expect(count(install, 'ReadRegStr $2 HKCR "$0\\Application" "ApplicationIcon"')).toBe(EXTENSIONS.length);
-    expect(count(install, "WriteRegExpandStr SHELL_CONTEXT")).toBe(EXTENSIONS.length);
-    expect(install).not.toMatch(/DefaultIcon"\s+""\s+"\$appExe/);
-    expect(install).not.toContain("$appExe,0");
+  it("falls back to the HKCR default handler when UserChoice still names a UniView class", () => {
+    const register = registerMacro(generated);
+    // A UniView.* UserChoice must jump to the HKCR ".ext" read instead of blanking the ProgID,
+    // otherwise the previous (system) handler and its icon are lost.
+    expect(register).toContain(
+      [
+        '  ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${EXT}\\UserChoice" "ProgId"',
+        '  StrCmp $0 "" u_${EXT}_hkcr',
+        "  StrCpy $1 $0 8",
+        '  StrCmp $1 "UniView." u_${EXT}_hkcr',
+        "  Goto u_${EXT}_prev",
+        "u_${EXT}_hkcr:",
+        '  ReadRegStr $0 HKCR ".${EXT}" ""',
+      ].join("\n")
+    );
+    // The system handler is ignored only when it is empty or also a UniView class.
+    expect(register).toContain(
+      [
+        "u_${EXT}_prev:",
+        "  StrCpy $1 $0 8",
+        '  StrCmp $1 "UniView." u_${EXT}_ignore',
+        "  Goto u_${EXT}_type",
+        "u_${EXT}_ignore:",
+        '  StrCpy $0 ""',
+      ].join("\n")
+    );
+  });
 
+  it("copies the previous handler icon or ApplicationIcon and writes fallbacks as REG_EXPAND_SZ", () => {
+    const register = registerMacro(generated);
+    expect(count(register, 'ReadRegStr $2 HKCR "$0\\DefaultIcon" ""')).toBe(1);
+    expect(count(register, 'StrCmp $2 "%1"')).toBe(1);
+    expect(count(register, 'ReadRegStr $2 HKCR "$0\\Application" "ApplicationIcon"')).toBe(1);
+    expect(register).toContain('StrCpy $2 "$INSTDIR\\resources\\filetypes\\${FAMILY}.ico"');
+    expect(count(register, "WriteRegExpandStr SHELL_CONTEXT")).toBe(1);
+    expect(generated).not.toMatch(/DefaultIcon"\s+""\s+"\$appExe/);
+    expect(generated).not.toContain("$appExe,0");
+
+    const install = macroBody(generated, "customInstall");
     const markers = [...install.matchAll(/^ {2}; \.([a-z0-9]+) \(([a-z]+)\)$/gm)];
     markers.forEach((marker, index) => {
       const block = install.slice(marker.index, markers[index + 1]?.index ?? install.length);
-      expect(block, marker[1]).toContain(`$INSTDIR\\resources\\filetypes\\${marker[2]}.ico`);
+      expect(block, marker[1]).toContain(`!insertmacro UniViewRegisterExt ${marker[1]} ${marker[2]} "`);
     });
   });
 
   it("copies the previous type name and FriendlyTypeName, never a generic UniView document name", () => {
-    const install = macroBody(generated, "customInstall");
+    const register = registerMacro(generated);
     expect(generated).not.toContain("UniView document");
-    expect(count(install, 'ReadRegStr $3 HKCR "$0" ""')).toBe(EXTENSIONS.length);
-    expect(count(install, 'ReadRegStr $1 HKCR "$0" "FriendlyTypeName"')).toBe(EXTENSIONS.length);
-    for (const ext of EXTENSIONS) {
-      expect(count(install, `"Software\\Classes\\UniView.${ext}" "" "$3"`), ext).toBe(1);
+    expect(count(register, 'ReadRegStr $3 HKCR "$0" ""')).toBe(1);
+    expect(count(register, 'ReadRegStr $1 HKCR "$0" "FriendlyTypeName"')).toBe(1);
+    expect(register).toContain('StrCpy $3 "${TYPE_NAME}"');
+    for (const registration of registrations(macroBody(generated, "customInstall"))) {
+      expect(registration.typeName, registration.ext).not.toBe("");
+      expect(registration.typeName, registration.ext).not.toBe("UniView document");
     }
   });
 
   it("records the previous handler and keeps the existing command, capabilities and OpenWithProgids", () => {
-    const install = macroBody(generated, "customInstall");
-    for (const ext of EXTENSIONS) {
-      expect(count(install, `"Software\\UniView\\PrevHandlers\\.${ext}" "ProgId" "$0"`), ext).toBe(1);
-      expect(count(install, `"Software\\UniView\\PrevHandlers\\.${ext}" "Icon" "$2"`), ext).toBe(1);
-      expect(count(install, `"Software\\Classes\\UniView.${ext}\\shell\\open\\command" "" '"$appExe" "%1"'`), ext).toBe(1);
-      expect(count(install, `"Software\\UniView\\Capabilities\\FileAssociations" ".${ext}" "UniView.${ext}"`), ext).toBe(1);
-      expect(count(install, `"Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"`), ext).toBe(1);
-      expect(count(install, `"Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"`), ext).toBe(1);
-    }
+    const register = registerMacro(generated);
+    expect(count(register, '"Software\\UniView\\PrevHandlers\\.${EXT}" "ProgId" "$0"')).toBe(1);
+    expect(count(register, '"Software\\UniView\\PrevHandlers\\.${EXT}" "Icon" "$2"')).toBe(1);
+    expect(count(register, `"Software\\Classes\\UniView.\${EXT}\\shell\\open\\command" "" '"$appExe" "%1"'`)).toBe(1);
+    expect(count(register, '"Software\\UniView\\Capabilities\\FileAssociations" ".${EXT}" "UniView.${EXT}"')).toBe(1);
+    expect(count(register, '"Software\\Classes\\.${EXT}\\OpenWithProgids" "UniView.${EXT}"')).toBe(1);
+    expect(count(register, '"Software\\Classes\\.${EXT}\\OpenWithProgids" "UniView.Document"')).toBe(1);
   });
 
   it("deletes the old UniView.Document class in HKCU and HKLM", () => {
@@ -176,10 +241,11 @@ describe("fallback file type icons", () => {
   });
 
   it("references an existing icon for every family the installer uses", () => {
-    const install = macroBody(readFileSync(INSTALLER, "utf8"), "customInstall");
-    const referenced = new Set([...install.matchAll(/resources\\filetypes\\([a-z]+)\.ico/g)].map((m) => m[1]!));
-    const used = new Set([...install.matchAll(/^ {2}; \.[a-z0-9]+ \(([a-z]+)\)$/gm)].map((m) => m[1]!));
-    expect([...referenced].sort()).toEqual([...used].sort());
-    for (const family of referenced) expect(FAMILIES).toContain(family);
+    const installer = readFileSync(INSTALLER, "utf8");
+    const install = macroBody(installer, "customInstall");
+    const used = new Set(registrations(install).map((registration) => registration.family));
+    expect(used.size).toBeGreaterThan(0);
+    expect(registerMacro(installer)).toContain("$INSTDIR\\resources\\filetypes\\${FAMILY}.ico");
+    for (const family of used) expect(FAMILIES).toContain(family);
   });
 });

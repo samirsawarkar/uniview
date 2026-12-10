@@ -2,7 +2,7 @@
 // icon and type name of the app that owned the format before UniView; the fallback is a
 // per-family icon under resources\filetypes (see scripts/gen-filetype-icons.mjs).
 //
-//   node scripts/gen-installer-nsh.mjs [outPath]
+//   node scripts/gen-installer-nsh.mjs [--out <path>]
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -72,59 +72,61 @@ export const FILE_TYPES = [
 
 const SHCHANGE = 'System::Call "shell32::SHChangeNotify(i, i, p, p) (0x08000000, 0, 0, 0)"';
 
-function installBlock({ ext, family, typeName }) {
-  const id = `u_${ext}`;
-  const cls = `Software\\Classes\\UniView.${ext}`;
-  return `
-  ; .${ext} (${family})
+const REGISTER_MACRO = `
+; Registers one extension. FAMILY selects the fallback icon; TYPE_NAME is used only when no
+; previous handler supplies one.
+!macro UniViewRegisterExt EXT FAMILY TYPE_NAME
   StrCpy $0 ""
-  ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.${ext}\\UserChoice" "ProgId"
-  StrCmp $0 "" ${id}_hkcr
-  Goto ${id}_prev
-${id}_hkcr:
-  ReadRegStr $0 HKCR ".${ext}" ""
-${id}_prev:
+  ReadRegStr $0 HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.\${EXT}\\UserChoice" "ProgId"
+  StrCmp $0 "" u_\${EXT}_hkcr
   StrCpy $1 $0 8
-  StrCmp $1 "UniView." ${id}_ignore
-  Goto ${id}_type
-${id}_ignore:
+  StrCmp $1 "UniView." u_\${EXT}_hkcr
+  Goto u_\${EXT}_prev
+u_\${EXT}_hkcr:
+  ReadRegStr $0 HKCR ".\${EXT}" ""
+u_\${EXT}_prev:
+  StrCpy $1 $0 8
+  StrCmp $1 "UniView." u_\${EXT}_ignore
+  Goto u_\${EXT}_type
+u_\${EXT}_ignore:
   StrCpy $0 ""
-${id}_type:
+u_\${EXT}_type:
   StrCpy $3 ""
-  StrCmp $0 "" ${id}_default_type
+  StrCmp $0 "" u_\${EXT}_default_type
   ReadRegStr $3 HKCR "$0" ""
-  StrCmp $3 "" ${id}_default_type
-  Goto ${id}_type_ready
-${id}_default_type:
-  StrCpy $3 "${typeName}"
-${id}_type_ready:
+  StrCmp $3 "" u_\${EXT}_default_type
+  Goto u_\${EXT}_type_ready
+u_\${EXT}_default_type:
+  StrCpy $3 "\${TYPE_NAME}"
+u_\${EXT}_type_ready:
   StrCpy $2 ""
-  StrCmp $0 "" ${id}_fallback
+  StrCmp $0 "" u_\${EXT}_fallback
   ReadRegStr $2 HKCR "$0\\DefaultIcon" ""
-  StrCmp $2 "" ${id}_appicon
-  StrCmp $2 "%1" ${id}_appicon
-  Goto ${id}_icon_ready
-${id}_appicon:
+  StrCmp $2 "" u_\${EXT}_appicon
+  StrCmp $2 "%1" u_\${EXT}_appicon
+  Goto u_\${EXT}_icon_ready
+u_\${EXT}_appicon:
   ReadRegStr $2 HKCR "$0\\Application" "ApplicationIcon"
-  StrCmp $2 "" ${id}_fallback
-  Goto ${id}_icon_ready
-${id}_fallback:
-  StrCpy $2 "$INSTDIR\\resources\\filetypes\\${family}.ico"
-${id}_icon_ready:
-  StrCmp $0 "" ${id}_friendly_done
+  StrCmp $2 "" u_\${EXT}_fallback
+  Goto u_\${EXT}_icon_ready
+u_\${EXT}_fallback:
+  StrCpy $2 "$INSTDIR\\resources\\filetypes\\\${FAMILY}.ico"
+u_\${EXT}_icon_ready:
+  StrCmp $0 "" u_\${EXT}_friendly_done
   ReadRegStr $1 HKCR "$0" "FriendlyTypeName"
-  StrCmp $1 "" ${id}_friendly_done
-  WriteRegStr SHELL_CONTEXT "${cls}" "FriendlyTypeName" "$1"
-${id}_friendly_done:
-  WriteRegStr SHELL_CONTEXT "${cls}" "" "$3"
-  WriteRegExpandStr SHELL_CONTEXT "${cls}\\DefaultIcon" "" "$2"
-  WriteRegStr SHELL_CONTEXT "${cls}\\shell\\open\\command" "" '"$appExe" "%1"'
-  WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities\\FileAssociations" ".${ext}" "UniView.${ext}"
-  WriteRegNone SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"
-  DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"
-  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.${ext}" "ProgId" "$0"
-  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.${ext}" "Icon" "$2"`;
-}
+  StrCmp $1 "" u_\${EXT}_friendly_done
+  WriteRegStr SHELL_CONTEXT "Software\\Classes\\UniView.\${EXT}" "FriendlyTypeName" "$1"
+u_\${EXT}_friendly_done:
+  WriteRegStr SHELL_CONTEXT "Software\\Classes\\UniView.\${EXT}" "" "$3"
+  WriteRegExpandStr SHELL_CONTEXT "Software\\Classes\\UniView.\${EXT}\\DefaultIcon" "" "$2"
+  WriteRegStr SHELL_CONTEXT "Software\\Classes\\UniView.\${EXT}\\shell\\open\\command" "" '"$appExe" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities\\FileAssociations" ".\${EXT}" "UniView.\${EXT}"
+  WriteRegNone SHELL_CONTEXT "Software\\Classes\\.\${EXT}\\OpenWithProgids" "UniView.\${EXT}"
+  DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.\${EXT}\\OpenWithProgids" "UniView.Document"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.\${EXT}" "ProgId" "$0"
+  WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.\${EXT}" "Icon" "$2"
+!macroend
+`;
 
 function uninstallBlock({ ext, family }) {
   return `
@@ -134,13 +136,16 @@ function uninstallBlock({ ext, family }) {
 }
 
 export function generateInstallerNsh() {
-  const install = FILE_TYPES.map(installBlock).join("\n");
+  const install = FILE_TYPES.map(
+    ({ ext, family, typeName }) =>
+      `  ; .${ext} (${family})\n  !insertmacro UniViewRegisterExt ${ext} ${family} "${typeName}"`
+  ).join("\n");
   const uninstall = FILE_TYPES.map(uninstallBlock).join("\n");
 
   return `; Generated by scripts/gen-installer-nsh.mjs. Do not edit by hand.
 ; Registers one ProgID per extension and keeps the previous handler's icon and type name.
 ; Fallback icons come from resources\\filetypes, copied there from build\\filetypes by electron-builder.
-
+${REGISTER_MACRO}
 !macro customInstall
   WriteRegStr SHELL_CONTEXT "Software\\RegisteredApplications" "UniView" "Software\\UniView\\Capabilities"
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities" "ApplicationName" "UniView"
@@ -168,7 +173,12 @@ ${uninstall}
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === __filename) {
-  const out = process.argv[2] ? resolve(process.argv[2]) : DEFAULT_OUT;
+  const args = process.argv.slice(2);
+  if (args.length !== 0 && (args.length !== 2 || args[0] !== "--out")) {
+    console.error("Usage: node scripts/gen-installer-nsh.mjs [--out <path>]");
+    process.exit(1);
+  }
+  const out = args.length ? resolve(args[1]) : DEFAULT_OUT;
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, generateInstallerNsh());
   console.log(`Generated: ${out}`);
