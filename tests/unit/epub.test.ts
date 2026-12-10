@@ -13,6 +13,16 @@ function encryptedEpub(algorithm: string): Uint8Array {
   return zipSync(files, { level: 6 });
 }
 
+/** The fixture book with its cover declared only by the EPUB 2 guide. */
+function guideCoverEpub(): Uint8Array {
+  const files = unzipSync(makeEpub());
+  const opf = new TextDecoder().decode(files["OEBPS/content.opf"]!);
+  files["OEBPS/content.opf"] = strToU8(
+    opf.replace("</package>", '<guide><reference type="cover" href="images/dot.png" title="Cover"/></guide></package>'),
+  );
+  return zipSync(files, { level: 6 });
+}
+
 describe("parseEpub", () => {
   const book = parseEpub(makeEpub());
 
@@ -52,5 +62,9 @@ describe("parseEpub", () => {
     expect(html).toContain('html[data-uv-theme="sepia"]');
     expect(html).toContain('html[data-uv-theme="dark"]');
     expect(html).toContain("--uv-lh");
+  });
+
+  it("takes the cover from the declared guide when the manifest declares none", () => {
+    expect(parseEpub(guideCoverEpub()).coverPart).toBe("OEBPS/images/dot.png");
   });
 });

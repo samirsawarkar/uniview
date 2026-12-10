@@ -108,19 +108,13 @@ function DrmNotice({ onReady }: { onReady: () => void }) {
   );
 }
 
-/** A cover worth showing on its own: an image that the first chapter does not already display. */
+/** A cover worth showing on its own: a declared cover image that is not already a spine chapter. */
 function hasCoverPage(book: Book): boolean {
   const cover = book.coverPart;
   if (!cover || !book.pkg.has(cover)) return false;
   const type = book.types.get(cover) ?? "";
   if (!type.startsWith("image/") && !/\.(png|jpe?g|gif|webp|svg)$/i.test(cover)) return false;
-  if (book.spine.some((s) => s.part === cover)) return false;
-  const base = cover.slice(cover.lastIndexOf("/") + 1);
-  try {
-    return !(book.pkg.text(book.spine[0]!.part) ?? "").includes(base);
-  } catch {
-    return true;
-  }
+  return !book.spine.some((s) => s.part === cover);
 }
 
 function Reader({ book, storageKey, onReady, active }: { book: Book; storageKey: string; onReady: () => void; active: boolean }) {
@@ -348,8 +342,9 @@ function Reader({ book, storageKey, onReady, active }: { book: Book; storageKey:
   };
 
   const onFrameClick = (e: MouseEvent) => {
-    const target = e.target instanceof Element ? e.target : null;
-    const a = target?.closest("a");
+    // Elements inside the frame belong to another realm, so instanceof Element fails; closest() is the safe test.
+    const target = e.target as Element | null;
+    const a = target?.closest?.("a");
     if (!a) return;
     const href = a.getAttribute("href") ?? "";
     if (!href.startsWith("#")) return;

@@ -41,6 +41,35 @@ function makeCoverEpub(): Uint8Array {
   return zipSync(zip, { level: 6 });
 }
 
+const chapterFile = (title: string, body: string) =>
+  `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${title}</title><link rel="stylesheet" href="../style.css"/></head><body><h1>${title}</h1>${body}</body></html>`;
+
+/** A cover image whose file name is also mentioned in chapter one's text. */
+function makeNamedCoverEpub(): Uint8Array {
+  const zip = unzipSync(makeCoverEpub());
+  const ch1 = new TextDecoder().decode(zip["OEBPS/text/ch1.xhtml"]!);
+  zip["OEBPS/text/ch1.xhtml"] = toBytes(ch1.replace("It was a bright cold day.", "cover.png is the file name."));
+  return zipSync(zip, { level: 6 });
+}
+
+/** Chapter one links to a local fragment and to chapter two. */
+function makeLinksEpub(): Uint8Array {
+  return epubWith({
+    "OEBPS/text/ch1.xhtml": chapterFile(
+      "Chapter One",
+      '<p>It was a bright cold day.</p><p><a id="to-local" href="#here">Local note</a></p><p id="here">A note.</p><p><a id="to-two" href="ch2.xhtml#spot">Chapter two</a></p>',
+    ),
+    "OEBPS/text/ch2.xhtml": chapterFile("Chapter Two", '<p id="spot">The end.</p>'),
+  });
+}
+
+/** A book whose publisher CSS paints black text on white. */
+function makeStyledEpub(): Uint8Array {
+  return epubWith({
+    "OEBPS/style.css": "p{color:rgb(0,0,0);background-color:rgb(255,255,255)}img{background-color:rgb(1,2,3)}",
+  });
+}
+
 function sourceOf(data: Uint8Array, name = "book.epub", path?: string): FileSource {
   const bytes = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
   return {
@@ -130,6 +159,33 @@ describe("EpubViewer", () => {
   async function press(key: string, init: KeyboardEventInit = {}) {
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+    });
+  }
+
+  const frame = () => container.querySelector("iframe") as HTMLIFrameElement;
+  const frameDoc = () => frame().contentDocument!;
+  const frameWin = () => frame().contentWindow as any;
+
+  /** jsdom loads about:blank for an iframe, never its srcdoc: write the chapter into the frame like a browser would. */
+  async function loadChapter() {
+    const iframe = frame();
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write(iframe.getAttribute("srcdoc") ?? "");
+    doc.close();
+    await act(async () => {
+      await sleep(40);
+    });
+  }
+
+  /** Click an element inside the chapter frame, from the frame's own realm. */
+  async function clickInside(id: string) {
+    const doc = frameDoc();
+    const win = frameWin();
+    const el = doc.getElementById(id)!;
+    await act(async () => {
+      el.dispatchEvent(new win.MouseEvent("click", { bubbles: true, cancelable: true }));
+      await sleep(20);
     });
   }
 
@@ -261,5 +317,68 @@ describe("EpubViewer", () => {
     });
     expect(loadEpubSettings().lineHeight).toBe(2);
     expect(doc?.documentElement.style.getPropertyValue("--uv-lh")).toBe("2");
+  });
+
+  it("shows a declared cover even when the first chapter mentions its file name", async () => {
+    await open(sourceOf(makeNamedCoverEpub()));
+    expect(container.querySelector("[data-testid='epub-cover']")).not.toBeNull();
+  });
+
+  it("follows in-book links from inside the chapter frame", async () => {
+    await open(sourceOf(makeLinksEpub()));
+    await loadChapter();
+    const win = frameWin();
+    win.Element.prototype.scrollIntoView = function (this: Element) {
+      win.__scrolled = this.id;
+    };
+
+    await clickInside("to-local");
+    expect(win.__scrolled).toBe("here");
+    expect(position()).toBe("Chapter 1 of 2 · 0 %");
+
+    await clickInside("to-two");
+    expect(position()).toBe("Chapter 2 of 2 · 50 %");
+    await loadChapter();
+    expect(win.__scrolled).toBe("spot");
+    expect(frameDoc().getElementById("spot")?.textContent).toContain("The end.");
+  });
+
+  it("keeps publisher text readable on the dark theme and leaves images alone", async () => {
+    await open(sourceOf(makeStyledEpub()));
+    await loadChapter();
+    const theme = container.querySelector("select[aria-label='Reading theme']") as HTMLSelectElement;
+    await act(async () => {
+      theme.value = "dark";
+      theme.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const win = frameWin();
+    const doc = frameDoc();
+    expect(win.getComputedStyle(doc.querySelector("p")!).color).toBe("rgb(230, 225, 216)");
+    expect(win.getComputedStyle(doc.querySelector("p")!).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(win.getComputedStyle(doc.querySelector("img")!).backgroundColor).toBe("rgb(1, 2, 3)");
+  });
+
+  it("restores the saved scroll position inside the frame, not just the label", async () => {
+    const source = sourceOf(makeEpub());
+    saveEpubPosition(readingKey(source), { spine: 0, ratio: 0.5 });
+    // jsdom has no layout: give the frame a page 900px taller than its viewport as soon as it is inserted,
+    // before its first load event runs the restore.
+    const layout = { top: 0 };
+    const observer = new MutationObserver(() => {
+      const iframe = container.querySelector("iframe");
+      const doc = iframe?.contentDocument;
+      if (!doc || (doc as any).__fakeLayout) return;
+      (doc as any).__fakeLayout = true;
+      const se = doc.documentElement;
+      Object.defineProperty(doc, "scrollingElement", { configurable: true, get: () => se });
+      Object.defineProperty(se, "scrollHeight", { configurable: true, get: () => 1000 });
+      Object.defineProperty(se, "clientHeight", { configurable: true, get: () => 100 });
+      Object.defineProperty(se, "scrollTop", { configurable: true, get: () => layout.top, set: (v: number) => { layout.top = v; } });
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    await open(source);
+    observer.disconnect();
+    expect(position()).toBe("Chapter 1 of 2 · 25 %");
+    expect(layout.top).toBe(450);
   });
 });

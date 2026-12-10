@@ -91,6 +91,11 @@ export function parseEpub(data: ArrayBuffer | Uint8Array): Book {
     const ref = coverId ? manifest.get(attr(coverId, "content") ?? "") : undefined;
     if (ref) coverPart = ref.href;
   }
+  if (!coverPart) {
+    const guide = descendants(opf, "reference").find((r) => (attr(r, "type") ?? "").toLowerCase() === "cover");
+    const href = attr(guide, "href");
+    if (href) coverPart = splitHref(opfPath, href).href;
+  }
 
   let toc: TocEntry[] = [];
   const nav = [...manifest.values()].find((m) => m.props.split(/\s+/).includes("nav"));
@@ -158,6 +163,8 @@ const READING_CSS = `html{background:var(--uv-bg,#fff);color:var(--uv-fg,#1f1f1f
 html[data-uv-theme="sepia"]{--uv-bg:#f4ecd8;--uv-fg:#5b4636}
 html[data-uv-theme="dark"]{--uv-bg:#141312;--uv-fg:#e6e1d8;color-scheme:dark}
 body{background:transparent;color:inherit}
+html[data-uv-theme="dark"] body,html[data-uv-theme="dark"] body :not(img):not(svg):not(video):not(audio){color:#e6e1d8!important;background-color:transparent!important}
+html[data-uv-theme="sepia"] body,html[data-uv-theme="sepia"] body :not(img):not(svg):not(video):not(audio){color:#5b4636!important;background-color:transparent!important}
 a:any-link{color:inherit;text-decoration:underline;text-underline-offset:2px}
 body,p,li,dd,dt,blockquote,td{line-height:var(--uv-lh,1.6)!important}`;
 
