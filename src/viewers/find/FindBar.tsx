@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { viewerContentFocus } from '../common';
 import './find-bar.css';
 
 export interface FindState {
@@ -32,10 +33,15 @@ export function FindBar({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
+  // Whatever had focus before the bar took it, when the bar is not inside a viewer (a dialog, say).
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (open) {
+      const previous = document.activeElement;
+      if (previous instanceof HTMLElement && !previous.closest(".uv-find-bar")) returnFocus.current = previous;
       inputRef.current?.focus();
       inputRef.current?.select();
     }
@@ -84,14 +90,24 @@ export function FindBar({
     onQuery(query, { caseSensitive, wholeWord: next });
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
+  const close = () => {
+    // Closing from a button inside the bar must hand the keyboard back to the document, not to the
+    // toolbar button that opened the bar: a focused button would swallow the scrolling keys.
+    const target = viewerContentFocus(barRef.current) ?? returnFocus.current;
+    onClose();
+    if (target?.isConnected) target.focus();
+  };
+
+  // Escape and Enter are read on the bar, not the input: a focused button inside the bar must not
+  // leave Escape to the app's full-screen handler while the bar stays open.
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      close();
+    } else if (e.key === 'Enter' && e.target === inputRef.current) {
       e.preventDefault();
       if (e.shiftKey) onPrev();
       else onNext();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
     }
   };
 
@@ -100,7 +116,14 @@ export function FindBar({
   const navDisabled = total === null || total === 0;
 
   return (
-    <div className="uv-find-bar" role="region" aria-label="Find in document" data-escape-layer>
+    <div
+      ref={barRef}
+      className="uv-find-bar"
+      role="region"
+      aria-label="Find in document"
+      data-escape-layer
+      onKeyDown={handleKeyDown}
+    >
       <input
         ref={inputRef}
         type="text"
@@ -109,7 +132,6 @@ export function FindBar({
         placeholder="Find…"
         value={query}
         onChange={(e) => handleChange(e.target.value)}
-        onKeyDown={handleKeyDown}
       />
       <span className="uv-find-count" aria-live="polite">
         {countLabel}
@@ -159,7 +181,7 @@ export function FindBar({
         className="uv-find-btn"
         aria-label="Close find bar"
         title="Close (Esc)"
-        onClick={onClose}
+        onClick={close}
       >
         ×
       </button>
