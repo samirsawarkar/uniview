@@ -2,7 +2,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, shell, nativeImage } from "electron";
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -13,10 +13,11 @@ import { installShutdownDismiss } from "./lib/review-ipc.mjs";
 import { createAppAgents, detectEarlyArgv, runEarlyCli, runEarlyMcp, buildEarlyLaunchOptions } from "./lib/app-agents.mjs";
 import { buildMcpErrorMessage } from "./lib/mcp-runner.mjs";
 import { GrantStore, checkReadArgs, contentType, filesFromArgv, isAllowedUrl, isAppFrame, parseRange, safeJoin } from "./lib/core.mjs";
-import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone } from "./lib/window-lifecycle.mjs";
+import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
 import { createAgentConnect } from "./lib/agent-connect.mjs";
 import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
 import { createMediaFiles } from "./lib/media-files.mjs";
+import { createSessionStore } from "./lib/session-store.mjs";
 
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -43,6 +44,7 @@ const readyWindows = new Set();
 let appAgents = null;
 let mediaCtrl = null;
 let fileIconHandler = null;
+let fileOpen = null;
 
 if (!process.env.VITEST) {
   protocol.registerSchemesAsPrivileged([
@@ -104,17 +106,111 @@ if (!process.env.VITEST) {
   }
 }
 
-async function grantFile(path) {
+async function grantFile(path, store = grants, recordable = false) {
   const s = await stat(path);
   if (!s.isFile()) throw new Error(`${path} is not a file`);
-  return { token: grants.grant(path, s.size), name: basename(path), path, size: s.size };
+  return { token: store.grant(path, s.size, { recordable }), name: basename(path), path, size: s.size };
+}
+
+/**
+ * Opening files the person chose. The session record is added to only by main: dialog results, argv/open-with,
+ * the drop paths the preload resolves from real File handles, and restore ids from main's own record.
+ * uniview:open-path grants a renderer-named path for this run but never records it; files an agent holds are
+ * never recorded either.
+ */
+export function createFileOpenHandlers({
+  grants: store,
+  sessions,
+  isAgentPath = async () => false,
+  dialog: dlg,
+  BrowserWindow: BW,
+  home = () => os.homedir(),
+  fromApp: checkApp = fromApp,
+}) {
+  const windowIdOf = (event) => BW?.fromWebContents?.(event.sender)?.id ?? event.sender?.id ?? 0;
+  async function userOpened(path, windowId) {
+    // Provenance first: a file an agent holds is never markable, whatever token it later gets.
+    const agent = await isAgentPath(path);
+    const file = await grantFile(path, store, !agent);
+    if (sessions && !agent) {
+      try {
+        file.restoreId = await sessions.record(path, { windowId, userOpened: true });
+      } catch {}
+    }
+    return file;
+  }
+  return {
+    userOpened,
+    handlers: {
+      "uniview:pick": guard(async (event) => {
+        const parent = BW.fromWebContents(event.sender);
+        const res = await dlg.showOpenDialog(parent, { properties: ["openFile", "multiSelections"], title: "Open files" });
+        if (res.canceled) return [];
+        return Promise.all(res.filePaths.map((path) => userOpened(path, windowIdOf(event))));
+      }, checkApp),
+      // The preload turns real OS File handles into paths with webUtils.getPathForFile before calling this.
+      "uniview:drop": guard(async (event, paths) => {
+        if (!Array.isArray(paths) || !paths.length || paths.length > 100) throw new Error("Invalid paths");
+        return Promise.all(
+          paths.map((path) => {
+            if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
+            return userOpened(path, windowIdOf(event));
+          })
+        );
+      }, checkApp),
+      "uniview:open-path": guard(async (_e, path) => {
+        if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
+        return grantFile(path.startsWith("~") ? join(home(), path.slice(1)) : path, store);
+      }, checkApp),
+      "uniview:session-restore": guard(async (event, id) => {
+        const windowId = windowIdOf(event);
+        const path = sessions ? await sessions.resolve(id, windowId) : undefined;
+        if (!path) throw new Error("Not part of a saved session");
+        return { ...(await grantFile(path, store, true)), restoreId: id };
+      }, checkApp),
+      // A sibling is only promoted when the renderer opens it as a tab and main confirms it came from the
+      // sibling list of a file the user opened; listing siblings alone never records anything.
+      "uniview:open-token": guard(async (event, token) => {
+        const entry = store.get(token);
+        const anchor = entry?.siblingOf ? store.get(entry.siblingOf) : undefined;
+        if (!sessions || !entry || entry.handle || !anchor || anchor.handle || !anchor.recordable) {
+          throw new Error("Not a file the user opened");
+        }
+        if (await isAgentPath(entry.path)) throw new Error("Not a file the user opened");
+        entry.recordable = true;
+        entry.siblingOf = undefined;
+        return {
+          token: entry.token,
+          name: basename(entry.path),
+          path: entry.path,
+          size: entry.size,
+          restoreId: await sessions.record(entry.path, { windowId: windowIdOf(event), userOpened: true }),
+        };
+      }, checkApp),
+      // Stat-only existence pass for the saved tabs: no grants, no reads.
+      "uniview:session-missing": guard(async (_e, ids) => {
+        if (!Array.isArray(ids)) return [];
+        const missing = [];
+        for (const id of ids.slice(0, 50)) {
+          const path = sessions ? await sessions.resolve(id) : undefined;
+          if (path) {
+            try {
+              if ((await stat(path)).isFile()) continue;
+            } catch {}
+          }
+          missing.push(id);
+        }
+        return missing;
+      }, checkApp),
+    },
+  };
 }
 
 async function openPaths(paths) {
   const files = [];
   for (const p of paths) {
     try {
-      files.push(await grantFile(p));
+      files.push(await ensureFileOpen().userOpened(p));
     } catch (err) {
       console.warn("Cannot open", p, err?.message);
     }
@@ -394,11 +490,15 @@ export function createMediaControllers({
       if (!resolved) throw new Error("Request refused: unknown token");
       if (resolved.isAgent) return [];
       const list = await mediaFiles.siblings(resolved.path);
+      // Listing only remembers where a sibling came from; it never marks one recordable. The renderer must ask
+      // main to open the token when the user navigates to it, and main then confirms this trusted anchor.
+      const trusted = !resolved.isAgent && Boolean(grants.get(token)?.recordable);
       return list.map((s) => ({
-        token: grants.grant(s.path, s.size),
+        token: grants.grant(s.path, s.size, trusted ? { siblingOf: token } : {}),
         name: s.name,
         path: s.path,
         size: s.size,
+        ...(trusted ? { sibling: true } : {}),
       }));
     }),
 
@@ -627,18 +727,24 @@ export function createFileIconHandler({
   }, checkApp);
 }
 
+function ensureFileOpen() {
+  fileOpen ??= createFileOpenHandlers({
+    grants,
+    sessions: createSessionStore({ file: join(app.getPath("userData"), "session.json") }),
+    isAgentPath: async (p) => {
+      const real = await realpath(p).catch(() => p);
+      return Boolean(appAgents?.grants?.hasPath?.(real));
+    },
+    dialog,
+    BrowserWindow,
+    home: () => app.getPath("home"),
+    fromApp,
+  });
+  return fileOpen;
+}
+
 function registerIpc() {
-  ipcMain.handle("uniview:pick", guard(async (event) => {
-    const parent = BrowserWindow.fromWebContents(event.sender);
-    const res = await dialog.showOpenDialog(parent, { properties: ["openFile", "multiSelections"], title: "Open files" });
-    if (res.canceled) return [];
-    return Promise.all(res.filePaths.map(grantFile));
-  }));
-  ipcMain.handle("uniview:open-path", guard(async (_e, path) => {
-    if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-    const expanded = path.startsWith("~") ? join(app.getPath("home"), path.slice(1)) : path;
-    return grantFile(expanded);
-  }));
+  for (const [channel, handler] of Object.entries(ensureFileOpen().handlers)) ipcMain.handle(channel, handler);
   ipcMain.handle("uniview:read", guard(async (_e, token, start, end, scopeId) => {
     if (scopeId) {
       const agentEntry = appAgents?.getGrant(token, scopeId);
@@ -853,7 +959,9 @@ async function start() {
   void openPaths(filesFromArgv(process.argv, app.isPackaged));
 }
 
+let windowCount = 0;
 async function createWindow() {
+  const session = windowSessionArgs(windowCount++);
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -868,7 +976,10 @@ async function createWindow() {
       preload: join(here, "preload.cjs"),
       sandbox: true,
       // The E2E hooks flag is a build fact, not an env var the app can be talked into: packaged builds never get it.
-      additionalArguments: !app.isPackaged && process.env.UNIVIEW_E2E === "1" ? ["--uniview-e2e"] : [],
+      additionalArguments: [
+        ...(!app.isPackaged && process.env.UNIVIEW_E2E === "1" ? ["--uniview-e2e"] : []),
+        ...session.args,
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,

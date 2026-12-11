@@ -1,3 +1,5 @@
+import { loadPinned, recentPinKey } from "./tabs/pinned";
+
 export interface RemoteRef {
   hostId: string;
   rootId: string;
@@ -13,6 +15,8 @@ export interface Recent {
   openedAt: number;
   remote?: RemoteRef;
   icon?: string;
+  /** Opaque main-process id; reopen through the session record instead of a path when present. */
+  restoreId?: string;
 }
 
 const KEY = "uniview.recents.v1";
@@ -58,9 +62,16 @@ const same = (
 export function rememberRecent(entry: Omit<Recent, "openedAt">): Recent[] {
   const existing = read();
   const prev = existing.find((r) => same(r, entry));
-  const icon = entry.icon ?? prev?.icon;
-  const nextEntry: Recent = icon ? { ...entry, icon, openedAt: Date.now() } : { ...entry, openedAt: Date.now() };
-  const list = [nextEntry, ...existing.filter((r) => !same(r, entry))].slice(0, MAX);
+  const nextEntry: Recent = { ...entry, openedAt: Date.now() };
+  if (entry.icon ?? prev?.icon) nextEntry.icon = entry.icon ?? prev?.icon;
+  // Keep the main-issued id when the same file is later opened by path, so recents still reopen by record.
+  if (!nextEntry.restoreId && prev?.restoreId) nextEntry.restoreId = prev.restoreId;
+  const merged = [nextEntry, ...existing.filter((r) => !same(r, entry))];
+  // Pinned rows survive any number of newer opens; only the unpinned tail is capped.
+  const pinnedKeys = new Set(loadPinned());
+  const pinned = merged.filter((r) => pinnedKeys.has(recentPinKey(r)));
+  const rest = merged.filter((r) => !pinnedKeys.has(recentPinKey(r))).slice(0, MAX);
+  const list = [...pinned, ...rest];
   write(list);
   return list;
 }

@@ -937,6 +937,18 @@ export class AgentGrantStore {
   }
 
   /**
+   * Whether any open scope holds a grant for this canonical path (case-insensitive on Windows).
+   * @param {string} path
+   * @returns {boolean}
+   */
+  hasPath(path) {
+    const key = (p) => (process.platform === "win32" ? String(p).toLowerCase() : String(p));
+    const want = key(path);
+    for (const entry of this.#byToken.values()) if (key(entry.canonical) === want) return true;
+    return false;
+  }
+
+  /**
    * Check whether a token belongs to a specific scope.
    *
    * @param {string} token

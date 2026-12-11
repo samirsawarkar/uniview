@@ -2,6 +2,23 @@
 // No electron imports, so they are unit-testable.
 
 /**
+ * Session slot and renderer arguments for a window. Only the first window restores the last session;
+ * every other window starts fresh and saves into its own slot, merged into the main one on quit.
+ *
+ * @param {number} index - 0-based creation order in this process
+ * @returns {{ slot: string, restore: boolean, args: string[] }}
+ */
+export function windowSessionArgs(index) {
+  const slot = index === 0 ? "main" : `w${index}`;
+  const restore = index === 0;
+  return {
+    slot,
+    restore,
+    args: [`--uniview-session-slot=${slot}`, ...(restore ? ["--uniview-restore-session"] : [])],
+  };
+}
+
+/**
  * Matches Ctrl+N (or Cmd+N on macOS) keydown shortcuts from WebContents before-input-event.
  *
  * @param {object} input - Electron before-input-event input object
