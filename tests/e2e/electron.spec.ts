@@ -8,8 +8,23 @@ import type { AddressInfo } from "node:net";
 const FX = join(process.cwd(), "fixtures", "generated");
 const FFMPEG = join(process.cwd(), "vendor", "ffmpeg", "win-x64", "ffmpeg.exe");
 
+/** A throwaway profile per launch: session restore must never leak tabs between tests or runs. */
+function freshProfile(): string {
+  const base = join(process.cwd(), "test-results", "electron-profiles");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, "run-"));
+}
+
+function launch(args: string[] = ["."], env: Record<string, string> = {}) {
+  return electron.launch({
+    args,
+    cwd: process.cwd(),
+    env: { ...process.env, UNIVIEW_USER_DATA: freshProfile(), ...env } as Record<string, string>,
+  });
+}
+
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
-  const app = await electron.launch({ args: [".", join(FX, "deck.pptx"), join(FX, "tone.wav"), join(FX, "pixel.png")], cwd: process.cwd() });
+  const app = await launch([".", join(FX, "deck.pptx"), join(FX, "tone.wav"), join(FX, "pixel.png")]);
   try {
     const page = await app.firstWindow();
     await expect(page.locator(".tab")).toHaveCount(3, { timeout: 20_000 });
@@ -75,8 +90,28 @@ test("desktop shell opens argv files, streams media and blocks the network", asy
   }
 });
 
+test("dragging a real OS file onto the window opens it through the preload", async () => {
+  // CDP drag data carries a real disk path, so the preload's webUtils.getPathForFile resolves it and main
+  // accepts the drop; a File the page built in JS has no path and is refused.
+  const app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator(".home-dropzone")).toBeVisible({ timeout: 20_000 });
+    const cdp = await page.context().newCDPSession(page);
+    const data = { items: [], files: [join(FX, "deck.pptx")], dragOperationsMask: 1 };
+    await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", x: 400, y: 300, data });
+    await cdp.send("Input.dispatchDragEvent", { type: "dragOver", x: 400, y: 300, data });
+    await cdp.send("Input.dispatchDragEvent", { type: "drop", x: 400, y: 300, data });
+    await expect(page.locator(".tab", { hasText: "deck.pptx" })).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator(".tab")).toHaveCount(1);
+    await expect(page.locator(".tab-panel:not([hidden]) .pptx-main [data-testid=slide]").first()).toContainText("Quarterly Review");
+  } finally {
+    await app.close();
+  }
+});
+
 test("Ctrl+N opens an independent window and closing it keeps the first window usable", async () => {
-  const app = await electron.launch({ args: [".", join(FX, "deck.pptx")], cwd: process.cwd() });
+  const app = await launch([".", join(FX, "deck.pptx")]);
   try {
     const first = await app.firstWindow();
     await expect(first.locator(".tab", { hasText: "deck.pptx" })).toBeVisible();
@@ -101,7 +136,7 @@ test("Ctrl+N opens an independent window and closing it keeps the first window u
 });
 
 test("clicking Share with phone on Home opens the Sharing panel with turn-on and pair controls", async () => {
-  const app = await electron.launch({ args: ["."], cwd: process.cwd() });
+  const app = await launch();
   try {
     const page = await app.firstWindow();
     const openSharing = page.locator('[data-testid="open-sharing"]');
@@ -139,7 +174,7 @@ test("opens a generated MKV (h264 + AC3 + embedded SRT), plays via remux and sho
       mkvPath,
     ], { stdio: "pipe", windowsHide: true });
 
-    const app = await electron.launch({ args: [".", mkvPath], cwd: process.cwd() });
+    const app = await launch([".", mkvPath]);
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".tab", { hasText: "sample.mkv" })).toBeVisible({ timeout: 20_000 });
@@ -180,7 +215,7 @@ test("opens an MP4 in a folder with 3 numbered clips and Shift+N goes to the nex
       ], { stdio: "pipe", windowsHide: true });
     }
 
-    const app = await electron.launch({ args: [".", join(dir, "clip1.mp4")], cwd: process.cwd() });
+    const app = await launch([".", join(dir, "clip1.mp4")]);
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".tab")).toHaveCount(1, { timeout: 20_000 });

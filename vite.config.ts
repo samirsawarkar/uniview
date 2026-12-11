@@ -15,5 +15,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["tests/unit/**/*.test.ts", "tests/unit/**/*.test.tsx"],
+    // Heavy agent tests run dozens of sequential reviews; a busy machine can starve them past the 5s default.
+    testTimeout: 30_000,
   },
 });

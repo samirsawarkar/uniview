@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { zipSync, strToU8 } from "fflate";
 import {
+  buildZipFolderTree,
+  clipName,
   dosDateTime,
+  folderChain,
+  folderOfName,
   formatZipDate,
   listZip,
+  MAX_SHOWN_NAME,
+  MAX_TREE_DEPTH,
   MAX_ZIP_ENTRIES,
   readZipEntries,
   readZipEntriesFromSource,
@@ -13,6 +19,7 @@ import {
   ZipPackage,
   decodeText,
   resolvePath,
+  type ZipEntry,
   type ZipRangeSource,
 } from "../../src/core/zip";
 import { CorruptFileError } from "../../src/core/errors";
@@ -215,6 +222,86 @@ describe("zip", () => {
   it("reports a file too short to hold an end record", async () => {
     const source: ZipRangeSource = { size: 10, readRange: async () => new ArrayBuffer(10) };
     await expect(readZipListingFromSource(source)).rejects.toThrow(/end-of-central-directory/);
+  });
+});
+
+describe("buildZipFolderTree", () => {
+  /** A listed entry, as the central-directory parser would produce it. */
+  function ent(name: string): ZipEntry {
+    return {
+      name,
+      size: 0,
+      compressedSize: 0,
+      isDirectory: name.endsWith("/"),
+      method: 0,
+      crc: 0,
+      modified: 0,
+      localOffset: 0,
+    };
+  }
+
+  it("builds children and rolls file counts up every level in one pass", () => {
+    const tree = buildZipFolderTree([
+      ent("docs/a.txt"),
+      ent("docs/deep/b.txt"),
+      ent("docs/deep/c.txt"),
+      ent("empty/"),
+    ]);
+    expect([...tree.folders].sort()).toEqual(["docs", "docs/deep", "empty"]);
+    expect(tree.children.get("")).toEqual(["docs", "empty"]);
+    expect(tree.children.get("docs")).toEqual(["docs/deep"]);
+    expect(tree.children.get("docs/deep")).toBeUndefined();
+    expect(tree.counts.get("docs")).toBe(3);
+    expect(tree.counts.get("docs/deep")).toBe(2);
+    expect(tree.counts.get("empty")).toBeUndefined();
+    expect(tree.files).toBe(3);
+  });
+
+  it("caps the tree depth so a 60 KB name with thousands of segments stays cheap", () => {
+    const name = `${"a/".repeat(30_000)}x`;
+    const started = performance.now();
+    const tree = buildZipFolderTree([ent(name)]);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(300);
+    expect(tree.folders.size).toBe(MAX_TREE_DEPTH);
+    expect(tree.files).toBe(1);
+    // Every shown folder contains the file; nothing below the cap is materialised.
+    expect([...tree.counts.values()]).toEqual(Array.from({ length: MAX_TREE_DEPTH }, () => 1));
+    const place = folderOfName(name);
+    expect(place.flattened).toBe(true);
+    expect(place.folder).toBe(Array.from({ length: MAX_TREE_DEPTH }, () => "a").join("/"));
+    expect(tree.counts.get(place.folder)).toBe(1);
+    expect(folderChain(name)).toHaveLength(MAX_TREE_DEPTH);
+  });
+
+  it("places a file at exactly the depth cap in the deepest folder, unflattened", () => {
+    const name = `${Array.from({ length: MAX_TREE_DEPTH }, () => "dir").join("/")}/x.txt`;
+    const place = folderOfName(name);
+    expect(place.flattened).toBe(false);
+    expect(place.folder).toBe(Array.from({ length: MAX_TREE_DEPTH }, () => "dir").join("/"));
+  });
+
+  it("sorts 50,000 entries at depth 20 in linear time", () => {
+    const prefix = Array.from({ length: 20 }, (_, i) => `l${i + 1}`).join("/");
+    const entries: ZipEntry[] = Array.from({ length: 50_000 }, (_, i) => ent(`${prefix}/f${i}.txt`));
+    const started = performance.now();
+    const tree = buildZipFolderTree(entries);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(2000);
+    expect(tree.files).toBe(50_000);
+    expect(tree.folders.size).toBe(20);
+    expect(tree.counts.get("l1")).toBe(50_000);
+    expect(tree.counts.get(prefix)).toBe(50_000);
+    expect(tree.children.get("")).toEqual(["l1"]);
+  });
+
+  it("clips only what is shown, keeping the raw name for extraction", () => {
+    const raw = `${"z".repeat(MAX_SHOWN_NAME)}tail`;
+    const shown = clipName(raw);
+    expect(shown).toHaveLength(MAX_SHOWN_NAME + 1);
+    expect(shown.endsWith("…")).toBe(true);
+    expect(raw.endsWith("tail")).toBe(true);
+    expect(clipName("short.txt")).toBe("short.txt");
   });
 });
 

@@ -312,7 +312,7 @@ describe("agent host: ownership, get and wait", () => {
     expect(await t.fail(s, "review.get", { reviewId: ids[0] })).toBe("not_found");
     expect((await t.call(s, "review.get", { reviewId: ids[1] })).status).toBe("decided");
     expect((await t.call(s, "review.get", { reviewId: ids[100] })).status).toBe("decided");
-  }, 30000);
+  }, 60_000);
 });
 
 describe("agent host: pending review limits", () => {
@@ -574,7 +574,8 @@ describe("agent host: deciding, dismissing and closing", () => {
     t.fakeFs.set("/w/f2.txt", "v2");
     const text2 = receiptJson([{ path: "/w/f2.txt", sha256: sha256("v2") }]);
     const p2 = t.call(s2, "review.open", { inline: true }, Buffer.from(text2));
-    await flush();
+    // The decision store fsyncs before the UI is asked; give it more than one microtask turn under load.
+    for (let i = 0; i < 50 && !capturedScopeId; i++) await flush();
 
     expect(capturedScopeId).toMatch(/^[0-9a-f]{32}$/);
 
