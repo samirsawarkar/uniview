@@ -100,7 +100,7 @@ export function FindBar({
   const navDisabled = total === null || total === 0;
 
   return (
-    <div className="uv-find-bar" role="region" aria-label="Find in document">
+    <div className="uv-find-bar" role="region" aria-label="Find in document" data-escape-layer>
       <input
         ref={inputRef}
         type="text"

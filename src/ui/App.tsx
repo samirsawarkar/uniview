@@ -934,6 +934,8 @@ export function App() {
                   }
                 }}
                 active={t.id === activeId}
+                appFullScreen={fullScreen.active}
+                onToggleAppFullScreen={fullScreen.toggle}
               />
             ) : t.restore ? (
               <p className="tab-restoring muted" aria-live="polite">Reopening {t.restore.name}…</p>

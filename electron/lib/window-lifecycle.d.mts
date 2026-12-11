@@ -17,8 +17,12 @@ export interface LiveWindowLike {
 
 export interface FullScreenWindowLike {
   setFullScreen(on: boolean): void;
+  isMaximized?(): boolean;
+  maximize?(): void;
+  on(event: string, listener: () => void): void;
 }
 
+export function attachFullScreenRestore(window: FullScreenWindowLike): void;
 export function createSetFullScreenHandler(deps: {
   BrowserWindow: { fromWebContents?: (sender: unknown) => FullScreenWindowLike | null };
   fromApp?: (event: unknown) => boolean;

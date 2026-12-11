@@ -9,6 +9,10 @@ export interface ViewerProps {
   onOpen: (files: FileSource[]) => void;
   /** This viewer's tab is the visible one; default true. */
   active?: boolean;
+  /** The whole app is in full screen (native window or Fullscreen API). */
+  appFullScreen?: boolean;
+  /** Enter or leave whole-app full screen; the video player follows it. */
+  onToggleAppFullScreen?: () => void;
   /** Show this tab with another viewer. */
   onFallback?: (kind: FormatKind) => void;
 }

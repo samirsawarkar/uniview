@@ -150,6 +150,8 @@ export default function MediaViewer({
   onReady,
   onOpen,
   active = true,
+  appFullScreen = false,
+  onToggleAppFullScreen,
   services = noServices,
 }: MediaViewerProps) {
   const directUrl = useLoad(() => source.url(), [source]);
@@ -237,6 +239,9 @@ export default function MediaViewer({
   const lastPointerTypeRef = useRef<string>("mouse");
   const resumeCheckedRef = useRef(false);
   const pendingSwitchRef = useRef<{ time: number; wasPlaying: boolean } | null>(null);
+  // True when this player asked for app full screen, so leaving the player also restores the window.
+  const enteredAppFullScreenRef = useRef(false);
+  const sawAppFullScreenRef = useRef(false);
 
   const isVideo = detection.kind === "video";
   const rKey = useMemo(() => resumeKey(source), [source]);
@@ -420,13 +425,29 @@ export default function MediaViewer({
     }
   }, [flashCenter]);
 
+  const collapsePlayerFullScreen = useCallback(() => {
+    setPlayerFullScreen(false);
+    if (enteredAppFullScreenRef.current) {
+      enteredAppFullScreenRef.current = false;
+      onToggleAppFullScreen?.();
+    }
+  }, [onToggleAppFullScreen]);
+
   const toggleFullscreen = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
-    // The desktop window is already full screen in app mode: fill the viewer with the player instead
-    // of asking the Web Fullscreen API, whose exit would take the app out of full screen too.
+    // In Electron the Web Fullscreen API would fight the native window: the player fills the app
+    // window instead, and the first press also puts that window into full screen.
     if (getBridge().kind === "electron") {
-      setPlayerFullScreen((on) => !on);
+      if (playerFullScreen) {
+        collapsePlayerFullScreen();
+        return;
+      }
+      setPlayerFullScreen(true);
+      if (!appFullScreen) {
+        enteredAppFullScreenRef.current = true;
+        onToggleAppFullScreen?.();
+      }
       return;
     }
     if (document.fullscreenElement === el) {
@@ -434,7 +455,20 @@ export default function MediaViewer({
     } else {
       void el.requestFullscreen?.();
     }
-  }, []);
+  }, [playerFullScreen, appFullScreen, onToggleAppFullScreen, collapsePlayerFullScreen]);
+
+  // Leaving app full screen by any other route (edge button, menu, OS) must drop the player layer too,
+  // otherwise it stays fixed over the windowed app. Entering is batched with appFullScreen becoming true.
+  useEffect(() => {
+    if (appFullScreen) {
+      sawAppFullScreenRef.current = true;
+      return;
+    }
+    if (sawAppFullScreenRef.current && enteredAppFullScreenRef.current) {
+      enteredAppFullScreenRef.current = false;
+      setPlayerFullScreen(false);
+    }
+  }, [appFullScreen]);
 
   const currentIndex = useMemo(
     () => playlist.findIndex((p) => (p.path ?? p.name) === (source.path ?? source.name)),
@@ -586,10 +620,33 @@ export default function MediaViewer({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (playerFullScreen && e.key === "Escape") {
-        e.preventDefault();
-        setPlayerFullScreen(false);
-        return;
+      if (e.key === "Escape") {
+        // Overlays close first; the app's Escape handler also sees data-escape-layer and stays put.
+        if (showStats) {
+          e.preventDefault();
+          setShowStats(false);
+          return;
+        }
+        if (showShortcuts) {
+          e.preventDefault();
+          setShowShortcuts(false);
+          return;
+        }
+        if (contextMenu) {
+          e.preventDefault();
+          setContextMenu(null);
+          return;
+        }
+        if (menuPanel !== "closed") {
+          e.preventDefault();
+          setMenuPanel("closed");
+          return;
+        }
+        if (playerFullScreen) {
+          e.preventDefault();
+          collapsePlayerFullScreen();
+          return;
+        }
       }
       if (isEditableTarget(e.target)) return;
       const action = keyToAction(e, { paused: mediaRef.current?.paused ?? paused });
@@ -600,7 +657,18 @@ export default function MediaViewer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, paused, handleAction, resetIdleTimer, playerFullScreen]);
+  }, [
+    active,
+    paused,
+    handleAction,
+    resetIdleTimer,
+    playerFullScreen,
+    collapsePlayerFullScreen,
+    showStats,
+    showShortcuts,
+    contextMenu,
+    menuPanel,
+  ]);
 
   // Periodic resume save (every 5s while playing) + unmount/source-change save
   const resumeStateRef = useRef({ displayTime, totalDuration, ended });
@@ -741,6 +809,7 @@ export default function MediaViewer({
     <div
       ref={stageRef}
       className={`viewer media-viewer ${isVideo ? "is-video" : "is-audio"}${playerFullScreen ? " is-player-fullscreen" : ""}`}
+      data-escape-layer={playerFullScreen ? "" : undefined}
       onMouseMove={resetIdleTimer}
       onClick={() => setContextMenu(null)}
     >
@@ -1125,7 +1194,7 @@ export default function MediaViewer({
           </div>
 
           {menuPanel !== "closed" && (
-            <div className="ytp-menu" role="menu">
+            <div className="ytp-menu" role="menu" data-escape-layer>
               {menuPanel === "main" && (
                 <>
                   <button type="button" className="ytp-menu-item" onClick={() => setMenuPanel("speed")}>
@@ -1401,6 +1470,7 @@ export default function MediaViewer({
           {contextMenu && (
             <div
               className="ytp-context-menu"
+              data-escape-layer
               style={{ left: contextMenu.x, top: contextMenu.y }}
               onClick={(e) => e.stopPropagation()}
             >
@@ -1430,7 +1500,7 @@ export default function MediaViewer({
           )}
 
           {showStats && (
-            <div className="ytp-modal-backdrop" onClick={() => setShowStats(false)}>
+            <div className="ytp-modal-backdrop" data-escape-layer onClick={() => setShowStats(false)}>
               <div className="ytp-modal uv-stats" onClick={(e) => e.stopPropagation()}>
                 <h3>Media stats</h3>
                 <dl className="uv-stats-list">
@@ -1459,7 +1529,7 @@ export default function MediaViewer({
           )}
 
           {showShortcuts && (
-            <div className="ytp-modal-backdrop" onClick={() => setShowShortcuts(false)}>
+            <div className="ytp-modal-backdrop" data-escape-layer onClick={() => setShowShortcuts(false)}>
               <div className="ytp-modal" onClick={(e) => e.stopPropagation()}>
                 <h3>Keyboard shortcuts</h3>
                 <p>Space / K: Play / Pause · J / L: ±10s · ← / →: ±5s · ↑ / ↓: Volume · M: Mute · F: Fullscreen · C: Captions · Z / X: Subtitle delay · P: Playlist · I: Stats · 0–9: Seek % · &lt; / &gt;: Speed · ? : Close</p>

@@ -167,7 +167,7 @@ function CharMap({ codepoints, blocks, family, metrics, active, onCopied }: Char
         {copied === null ? "Click a character to copy it · double-click to enlarge" : `Copied U+${hexOf(copied)}`}
       </p>
       {zoom !== null && (
-        <div className="fv-zoom" role="dialog" aria-modal="true" aria-label={`U+${hexOf(zoom)}`} onClick={() => setZoom(null)}>
+        <div className="fv-zoom" role="dialog" aria-modal="true" aria-label={`U+${hexOf(zoom)}`} data-escape-layer onClick={() => setZoom(null)}>
           <div className="fv-zoom-card" onClick={(event) => event.stopPropagation()}>
             <div
               className="fv-zoom-stage"

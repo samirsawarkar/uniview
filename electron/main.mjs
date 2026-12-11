@@ -13,7 +13,7 @@ import { installShutdownDismiss } from "./lib/review-ipc.mjs";
 import { createAppAgents, detectEarlyArgv, runEarlyCli, runEarlyMcp, buildEarlyLaunchOptions } from "./lib/app-agents.mjs";
 import { buildMcpErrorMessage } from "./lib/mcp-runner.mjs";
 import { GrantStore, checkReadArgs, contentType, filesFromArgv, isAllowedUrl, isAppFrame, parseRange, safeJoin } from "./lib/core.mjs";
-import { createSetFullScreenHandler, isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
+import { attachFullScreenRestore, createSetFullScreenHandler, isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
 import { createAgentConnect } from "./lib/agent-connect.mjs";
 import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
 import { createMediaFiles } from "./lib/media-files.mjs";
@@ -1005,6 +1005,7 @@ async function createWindow() {
   window.webContents.setVisualZoomLevelLimits(1, 1);
   if (!win) win = window;
   // Full screen can also be entered or left outside the renderer (menu, Windows key + Up).
+  attachFullScreenRestore(window);
   window.on("enter-full-screen", () => {
     if (!window.isDestroyed()) window.webContents.send("uniview:full-screen-changed", true);
   });

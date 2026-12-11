@@ -10,14 +10,9 @@ function escapeOwnerOpen(): boolean {
   if (typeof document === "undefined") return false;
   const element = document.fullscreenElement;
   if (element && element !== document.documentElement) return true;
-  // Inactive tabs stay mounted, so their find bars and player views must not own Escape.
-  const activePanel = document.querySelector('[role="tabpanel"]:not([hidden])');
-  if ((activePanel ?? document).querySelector(".uv-find-bar, .hex-search, .presenter, .is-player-fullscreen")) {
-    return true;
-  }
-  return Array.from(
-    document.querySelectorAll('[role="dialog"], [aria-modal="true"], .modal-backdrop, [role="menu"]')
-  ).some(isRendered);
+  // Inactive tabs stay mounted, so a layer in a hidden tab must not own Escape. Menus and dialogs
+  // outside the tab panels count too; isRendered drops the ones that are not visible.
+  return Array.from(document.querySelectorAll("[data-escape-layer]")).some(isRendered);
 }
 
 /** Dialogs and menus count only while visible; a hidden tab keeps its overlays mounted too. */

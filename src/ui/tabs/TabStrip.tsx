@@ -327,6 +327,7 @@ export function TabStrip({
         <div
           className="tab-menu"
           role="menu"
+          data-escape-layer
           style={{ left: menu.x, top: menu.y }}
           aria-label={`Tab actions for ${menuTab.label}`}
         >

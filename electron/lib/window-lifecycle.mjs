@@ -42,6 +42,25 @@ export function isNewWindowShortcut(input, platform = process.platform) {
 }
 
 /**
+ * Remembers whether a window was maximised when it entered full screen and restores it on leave.
+ * Listens to the window's own events, so the IPC handler, the View menu, the OS and shortcuts all
+ * take the same path.
+ *
+ * @param {object} window - Electron BrowserWindow
+ * @returns {void}
+ */
+export function attachFullScreenRestore(window) {
+  let maximizedBefore = false;
+  window.on("enter-full-screen", () => {
+    maximizedBefore = typeof window.isMaximized === "function" && window.isMaximized() === true;
+  });
+  window.on("leave-full-screen", () => {
+    if (maximizedBefore && typeof window.maximize === "function") window.maximize();
+    maximizedBefore = false;
+  });
+}
+
+/**
  * Handler for uniview:set-full-screen. Only the sender's own window changes, and only for a boolean.
  *
  * @param {object} deps
@@ -50,21 +69,12 @@ export function isNewWindowShortcut(input, platform = process.platform) {
  * @returns {(event: any, on: unknown) => void}
  */
 export function createSetFullScreenHandler({ BrowserWindow, fromApp = () => false }) {
-  // Full screen hides the maximised state; remember it so leaving restores the same window.
-  const maximizedBefore = new WeakMap();
   return (event, on) => {
     if (!fromApp(event)) throw new Error("Request refused: unknown sender");
     if (typeof on !== "boolean") return;
     const target = BrowserWindow?.fromWebContents?.(event?.sender);
     if (!target) return;
-    if (on) {
-      if (typeof target.isMaximized === "function") maximizedBefore.set(target, target.isMaximized() === true);
-      target.setFullScreen(true);
-      return;
-    }
-    target.setFullScreen(false);
-    if (maximizedBefore.get(target) === true && typeof target.maximize === "function") target.maximize();
-    maximizedBefore.delete(target);
+    target.setFullScreen(on);
   };
 }
 

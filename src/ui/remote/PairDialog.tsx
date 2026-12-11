@@ -32,7 +32,7 @@ export function PairDialog({ transport, canScan, onClose, onPaired }: {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pair-title">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pair-title" data-escape-layer>
       <div className="modal" data-testid="pair-dialog">
         <h2 id="pair-title">Connect a computer</h2>
         <p className="muted small">

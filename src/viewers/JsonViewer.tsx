@@ -657,7 +657,7 @@ export default function JsonViewer({ source, onReady, active = true }: ViewerPro
       )}
 
       {menu && rows[menu.row] && (
-        <div className="json-menu" role="menu" style={{ left: menu.x, top: menu.y }}>
+        <div className="json-menu" role="menu" data-escape-layer style={{ left: menu.x, top: menu.y }}>
           <button
             role="menuitem"
             disabled={rows[menu.row]!.truncated}

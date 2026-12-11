@@ -162,7 +162,7 @@ export function SharingPanel({ share }: { share: ShareApi }) {
       </div>
 
       {confirm && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="perm-title">
+        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="perm-title" data-escape-layer>
           <div className="modal" data-testid="permission-screen">
             <h2 id="perm-title">Share “{confirm.name}”?</h2>
             <p className="muted small">{confirm.path}</p>

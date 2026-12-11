@@ -163,7 +163,7 @@ describe("app-wide full screen", () => {
     expect(container.querySelector(".chrome")).toBeTruthy();
   });
 
-  it("Esc exits unless a dialog, find bar or the player's own full screen takes it first", async () => {
+  it("Esc exits unless a data-escape-layer overlay or the player's own full screen takes it first", async () => {
     await renderApp();
     await openFiles(makeSource("a.txt"));
     await enterWithF11();
@@ -171,6 +171,7 @@ describe("app-wide full screen", () => {
     const dialog = document.createElement("div");
     dialog.className = "modal-backdrop";
     dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-escape-layer", "");
     document.body.appendChild(dialog);
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(true);
@@ -178,6 +179,7 @@ describe("app-wide full screen", () => {
 
     const findBar = document.createElement("div");
     findBar.className = "uv-find-bar";
+    findBar.setAttribute("data-escape-layer", "");
     container.querySelector(".tab-panel:not([hidden])")!.appendChild(findBar);
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(true);
@@ -195,15 +197,46 @@ describe("app-wide full screen", () => {
     expect(container.querySelector(".chrome")).toBeTruthy();
   });
 
-  it("a find bar in a hidden tab does not own Escape on the active tab", async () => {
+  it("any open element in the active tab marked data-escape-layer consumes Escape", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-escape-layer", "");
+    container.querySelector(".tab-panel:not([hidden])")!.appendChild(overlay);
+
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+
+    overlay.remove();
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+  });
+
+  it("a hidden data-escape-layer overlay does not consume Escape", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-escape-layer", "");
+    overlay.style.display = "none";
+    container.querySelector(".tab-panel:not([hidden])")!.appendChild(overlay);
+
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+  });
+
+  it("a data-escape-layer overlay in a hidden tab does not own Escape on the active tab", async () => {
     await renderApp();
     await openFiles(makeSource("a.txt"), makeSource("b.txt"));
     await enterWithF11();
     expect(viewerText()).toContain("b.txt");
 
-    const findBar = document.createElement("div");
-    findBar.className = "uv-find-bar";
-    container.querySelectorAll(".tab-panel")[0]!.appendChild(findBar);
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-escape-layer", "");
+    container.querySelectorAll(".tab-panel")[0]!.appendChild(overlay);
 
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(false);

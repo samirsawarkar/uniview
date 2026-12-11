@@ -357,6 +357,7 @@ export function AgentsPanel({ agents: agentsProp }: AgentsPanelProps): React.Rea
           aria-modal="true"
           aria-labelledby="revoke-modal-title"
           data-testid="confirm-revoke-modal"
+          data-escape-layer
           onClick={(e) => {
             if (e.target === e.currentTarget) {
               handleCloseModal();

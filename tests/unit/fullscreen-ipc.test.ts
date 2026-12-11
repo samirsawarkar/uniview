@@ -1,8 +1,28 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSetFullScreenHandler } from "../../electron/lib/window-lifecycle.mjs";
+import { attachFullScreenRestore, createSetFullScreenHandler } from "../../electron/lib/window-lifecycle.mjs";
 
+type Listener = () => void;
+
+/** BrowserWindow stand-in that emits the real enter/leave events setFullScreen produces. */
 function makeWindow({ maximized = false } = {}) {
-  return { setFullScreen: vi.fn(), isMaximized: vi.fn(() => maximized), maximize: vi.fn() };
+  const listeners = new Map<string, Listener[]>();
+  const window = {
+    fullScreen: false,
+    setFullScreen: vi.fn((on: boolean) => {
+      window.fullScreen = on;
+      window.emit(on ? "enter-full-screen" : "leave-full-screen");
+    }),
+    isFullScreen: () => window.fullScreen,
+    isMaximized: vi.fn(() => maximized),
+    maximize: vi.fn(),
+    on: (event: string, cb: Listener) => {
+      listeners.set(event, [...(listeners.get(event) ?? []), cb]);
+    },
+    emit: (event: string) => {
+      for (const cb of listeners.get(event) ?? []) cb();
+    },
+  };
+  return window;
 }
 
 describe("uniview:set-full-screen handler", () => {
@@ -38,8 +58,9 @@ describe("uniview:set-full-screen handler", () => {
     expect(window.setFullScreen).not.toHaveBeenCalled();
   });
 
-  it("restores a maximised window after it leaves full screen", () => {
+  it("restores a maximised window after IPC leaves full screen", () => {
     const window = makeWindow({ maximized: true });
+    attachFullScreenRestore(window);
     const handler = createSetFullScreenHandler({
       BrowserWindow: { fromWebContents: () => window },
       fromApp: () => true,
@@ -53,16 +74,26 @@ describe("uniview:set-full-screen handler", () => {
     expect(window.maximize).toHaveBeenCalledTimes(1);
   });
 
+  it("restores a maximised window when the View menu enters full screen directly", () => {
+    const window = makeWindow({ maximized: true });
+    attachFullScreenRestore(window);
+
+    // The View menu does exactly this: no IPC, no set-full-screen handler.
+    window.setFullScreen(!window.isFullScreen());
+    window.setFullScreen(!window.isFullScreen());
+
+    expect(window.maximize).toHaveBeenCalledTimes(1);
+  });
+
   it("does not maximise a window that was not maximised", () => {
     const window = makeWindow();
-    const handler = createSetFullScreenHandler({
-      BrowserWindow: { fromWebContents: () => window },
-      fromApp: () => true,
-    });
+    attachFullScreenRestore(window);
 
-    handler({ sender: "sender" } as never, true);
-    handler({ sender: "sender" } as never, false);
+    window.setFullScreen(true);
+    // The pre-full-screen state must be read on the enter event, or restoration would be skipped.
+    expect(window.isMaximized).toHaveBeenCalledTimes(1);
 
+    window.setFullScreen(false);
     expect(window.maximize).not.toHaveBeenCalled();
   });
 
