@@ -78,11 +78,12 @@ jobs:
       - name: Production build
         run: npx vite build
 
-      - name: Cache bundled FFmpeg
+      # Only the pinned archive is cached; the fetch script re-hashes it and extracts fresh every run.
+      - name: Cache FFmpeg archive
         uses: actions/cache@v4
         with:
-          path: vendor/ffmpeg
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-ffmpeg.mjs') }}
+          path: vendor/ffmpeg-cache
+          key: ffmpeg-archive-${{ runner.os }}-${{ hashFiles('scripts/fetch-ffmpeg.mjs') }}
 
       # electron-builder copies vendor/ffmpeg/win-x64 to resources/ffmpeg; without it the release ships
       # without media codecs. check-ffmpeg.mjs (beforePack) refuses such a package.
