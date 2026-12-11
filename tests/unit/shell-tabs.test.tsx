@@ -2,6 +2,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/ui/App";
+import { createElectronBridge } from "../../src/shells/electron";
 import { TabStrip, type StripTab } from "../../src/ui/tabs/TabStrip";
 import { moveTab } from "../../src/ui/tabs/tab-order";
 import { dayBucket, relativeTime } from "../../src/ui/tabs/relative-time";
@@ -22,7 +23,6 @@ function makeSource(
   path?: string,
   size = 2048,
   restoreId?: string,
-  recordable?: boolean,
   reopen?: () => Promise<any>
 ) {
   sourceSeq += 1;
@@ -32,7 +32,6 @@ function makeSource(
     path,
     size,
     restoreId,
-    ...(recordable ? { recordable } : {}),
     ...(reopen ? { reopen } : {}),
     readAll: vi.fn(async () => new ArrayBuffer(0)),
     readRange: vi.fn(async () => new ArrayBuffer(0)),
@@ -467,7 +466,6 @@ describe("App shell", () => {
     localStorage.clear();
     delete (window as any).uniview;
     delete (mockBridge as any).windowSession;
-    delete (mockBridge as any).recordTab;
     delete (mockBridge as any).openToken;
     delete (mockBridge as any).sessionMissing;
     delete (mockBridge as any).openDropped;
@@ -486,7 +484,6 @@ describe("App shell", () => {
     }
     delete (window as any).uniview;
     delete (mockBridge as any).windowSession;
-    delete (mockBridge as any).recordTab;
     delete (mockBridge as any).openToken;
     delete (mockBridge as any).sessionMissing;
     delete (mockBridge as any).openDropped;
@@ -852,23 +849,8 @@ describe("App shell", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("2 files could not be reopened");
   });
 
-  it("records a main-marked recordable file when it becomes a tab, so the session can restore it", async () => {
-    (mockBridge as any).recordTab = vi.fn(async () => rid(9));
-    await renderApp();
-
-    const file = makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30, undefined, true);
-    await openFiles(file);
-    await flush();
-
-    expect((mockBridge as any).recordTab).toHaveBeenCalledWith(file);
-    const stored = localStorage.getItem("uniview.session.v2");
-    expect(stored).toBeTruthy();
-    expect(JSON.parse(stored!).tabs).toEqual([{ id: rid(9), name: "clip2.mp4" }]);
-  });
-
   it("asks main to confirm a media sibling when the user opens it as a tab", async () => {
     (mockBridge as any).openToken = vi.fn(async () => rid(9));
-    (mockBridge as any).recordTab = vi.fn();
     await renderApp();
 
     const sibling = { ...makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30), sibling: true };
@@ -876,7 +858,6 @@ describe("App shell", () => {
     await flush();
 
     expect((mockBridge as any).openToken).toHaveBeenCalledWith(sibling);
-    expect((mockBridge as any).recordTab).not.toHaveBeenCalled();
     const stored = localStorage.getItem("uniview.session.v2");
     expect(JSON.parse(stored!).tabs).toEqual([{ id: rid(9), name: "clip2.mp4" }]);
   });
@@ -898,11 +879,31 @@ describe("App shell", () => {
   });
 
   it("keeps the tab in the next session save after Ctrl+R", async () => {
+    const restoreId = rid(1);
+    const api = {
+      pickFiles: vi.fn(async () => [
+        { token: "t1", name: "a.txt", path: "C:\\docs\\a.txt", size: 10, restoreId },
+      ]),
+      // A plain reopen loses the session id; only restoreSession keeps the tab restorable.
+      openPath: vi.fn(async (path: string) => ({ token: "t2", name: "a.txt", path, size: 11 })),
+      restoreSession: vi.fn(async (id: string) => ({
+        token: "t3",
+        name: "a.txt",
+        path: "C:\\docs\\a.txt",
+        size: 11,
+        restoreId: id,
+      })),
+      readRange: vi.fn(async () => new ArrayBuffer(0)),
+      reveal: vi.fn(),
+      onOpenFiles: vi.fn(() => () => {}),
+      ready: vi.fn(),
+      share: {},
+      remotePost: vi.fn(),
+    };
+    (window as any).uniview = api;
+    const [source] = await createElectronBridge().pickFiles();
     await renderApp();
-    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
-      makeSource("a.txt", "C:\\docs\\a.txt", 11, rid(1))
-    );
-    await openFiles(source);
+    await openFiles(source!);
     await flush();
 
     await act(async () => {
@@ -911,13 +912,15 @@ describe("App shell", () => {
     });
     await flush();
 
+    expect(api.openPath).not.toHaveBeenCalled();
+    expect(api.restoreSession).toHaveBeenCalledWith(restoreId);
     const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
-    expect(stored.tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
+    expect(stored.tabs).toEqual([{ id: restoreId, name: "a.txt" }]);
   });
 
   it("keeps the tab in the next session save after reopening it from the closed stack", async () => {
     await renderApp();
-    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
+    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), async () =>
       makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1))
     );
     await openFiles(source);
@@ -937,7 +940,7 @@ describe("App shell", () => {
 
   it("keeps the tab in the next session save after Duplicate", async () => {
     await renderApp();
-    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
+    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), async () =>
       makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1))
     );
     await openFiles(source);

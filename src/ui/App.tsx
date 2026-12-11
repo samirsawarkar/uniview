@@ -86,23 +86,14 @@ export function App() {
   const sessionSlot = bridge.windowSession?.id ?? "main";
   const restoreSessionOnLaunch = bridge.windowSession?.restore ?? true;
 
-  /** Main-marked files can join the session record once they become a tab; a listed sibling first needs main to
-   * confirm the user opened it, so listing a folder's media never records anything by itself. */
+  /** A listed media sibling joins the session record only when main confirms the user opened it; listing a
+   * folder's media never records anything by itself. */
   const recordRestorable = useCallback((f: FileSource) => {
-    if (f.restoreId) return;
-    if (f.sibling && bridge.openToken) {
-      void bridge.openToken(f).then((id) => {
-        if (!id) return;
-        f.restoreId = id;
-        f.sibling = false;
-        setTabs((prev) => prev.map((t) => (t.source === f ? { ...t, source: f } : t)));
-      }).catch(() => {});
-      return;
-    }
-    if (!f.recordable || !bridge.recordTab) return;
-    void bridge.recordTab(f).then((id) => {
+    if (f.restoreId || !f.sibling || !bridge.openToken) return;
+    void bridge.openToken(f).then((id) => {
       if (!id) return;
       f.restoreId = id;
+      f.sibling = false;
       setTabs((prev) => prev.map((t) => (t.source === f ? { ...t, source: f } : t)));
     }).catch(() => {});
   }, [bridge]);

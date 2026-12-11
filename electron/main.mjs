@@ -168,13 +168,6 @@ export function createFileOpenHandlers({
         if (!path) throw new Error("Not part of a saved session");
         return { ...(await grantFile(path, store, true)), restoreId: id };
       }, checkApp),
-      // The token is one main minted for a file the user opened; the renderer never sends a path.
-      "uniview:record-tab": guard(async (event, token) => {
-        const entry = store.get(token);
-        if (!sessions || !entry || entry.handle || !entry.recordable) throw new Error("Not a file the user opened");
-        if (await isAgentPath(entry.path)) throw new Error("Not a file the user opened");
-        return sessions.record(entry.path, { windowId: windowIdOf(event), userOpened: true });
-      }, checkApp),
       // A sibling is only promoted when the renderer opens it as a tab and main confirms it came from the
       // sibling list of a file the user opened; listing siblings alone never records anything.
       "uniview:open-token": guard(async (event, token) => {

@@ -25,8 +25,6 @@ export interface FileSource {
   reopen?(): Promise<FileSource>;
   /** Opaque id the desktop shell's own session record knows this file by; absent for anything not restorable. */
   restoreId?: string;
-  /** Main may add this file to its own record when it becomes a tab. */
-  recordable?: boolean;
   /** A media sibling of a file the user opened; main confirms it when the user opens it as a tab. */
   sibling?: boolean;
 }
@@ -80,8 +78,6 @@ export interface ShellBridge {
   openPath?(path: string): Promise<FileSource>;
   /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
   restoreSession?(id: string): Promise<FileSource>;
-  /** Ask the desktop shell to remember a main-granted tab and return its restoreId. */
-  recordTab?(source: FileSource): Promise<string | undefined>;
   /** Confirm a media sibling the user opened; returns its restoreId when main trusts its provenance. */
   openToken?(source: FileSource): Promise<string | undefined>;
   /** Which saved restore ids point at files that no longer exist (stat only, no grants). */

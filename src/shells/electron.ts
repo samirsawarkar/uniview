@@ -108,8 +108,6 @@ export interface ElectronApi {
   pickFiles(): Promise<GrantedFile[]>;
   openPath(path: string): Promise<GrantedFile>;
   restoreSession?(id: string): Promise<GrantedFile>;
-  /** Remember a main-granted file by its token; main resolves the path itself. */
-  recordTab?(token: string): Promise<string>;
   /** Confirm a listed media sibling as opened; main checks its provenance and returns its restore id. */
   openToken?(token: string): Promise<GrantedFile>;
   sessionMissing?(ids: string[]): Promise<string[]>;
@@ -161,9 +159,7 @@ export interface GrantedFile {
   sessionId?: string;
   /** Set by the main process for files recorded in its session store. */
   restoreId?: string;
-  /** Main may record this file when the renderer opens it as a tab. */
-  recordable?: boolean;
-  /** A media sibling of a user-opened file; it is only recordable after main confirms the user opened it. */
+  /** A media sibling of a user-opened file; main records it only when the user opens it as a tab. */
   sibling?: boolean;
 }
 
@@ -208,7 +204,6 @@ export function toSource(f: GrantedFile, ownsScope = true): FileSource {
     size: f.size,
     path: f.path,
     ...(f.restoreId && !f.scopeId ? { restoreId: f.restoreId } : {}),
-    ...(f.recordable && !f.scopeId ? { recordable: true } : {}),
     ...(f.sibling && !f.scopeId ? { sibling: true } : {}),
     readAll: async (signal) => {
       if (f.scopeId && typeof fetch === "function") {
@@ -331,11 +326,6 @@ export function createElectronBridge(): ShellBridge {
     pickFiles: async () => (await api().pickFiles()).map((f) => toSource(f)),
     openPath: async (path) => toSource(await api().openPath(path)),
     restoreSession: api().restoreSession ? async (id) => toSource(await api().restoreSession!(id)) : undefined,
-    recordTab: async (source) => {
-      const token = tokens.get(source);
-      if (!token || !api().recordTab) return undefined;
-      return api().recordTab!(token).catch(() => undefined);
-    },
     openToken: async (source) => {
       if (source.remote || scopeIdOf(source)) return undefined;
       const token = tokens.get(source);

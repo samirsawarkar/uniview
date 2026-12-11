@@ -144,18 +144,25 @@ describe("main process session restore", () => {
     expect(record).not.toContain("secret.txt");
   });
 
-  it("refuses record-tab for an agent-granted file whatever token it carries", async () => {
+  it("never records an agent-granted path even when a trusted sibling listing names it", async () => {
     // @ts-expect-error plain ESM module without types
     const { AgentGrantStore } = await import("../../electron/lib/agent-paths.mjs");
     const agent = new AgentGrantStore();
     agent.grant(agent.openScope(), { handle: undefined, canonical: secret, size: 10 });
-    const { handlers, sessions } = await setup(dir, agent, [secret]);
+    const { handlers, grants, sessions } = await setup(dir, agent, [doc]);
 
-    const [file] = await handlers["uniview:pick"](appEvent);
-    expect(file.path).toBe(secret);
-    await expect(handlers["uniview:record-tab"](appEvent, file.token)).rejects.toThrow(/not a file/i);
+    // A file the user did pick can anchor a sibling listing that names the agent's file.
+    const [anchor] = await handlers["uniview:pick"](appEvent);
+    expect(anchor.path).toBe(doc);
+    const ctrl = await mediaController(grants, secret);
+    const [listed] = await ctrl.handlers["media:siblings"](appEvent, anchor.token);
+    expect(listed.sibling).toBe(true);
+
+    await expect(handlers["uniview:open-token"](appEvent, listed.token)).rejects.toThrow(/not a file/i);
     await sessions.flush();
-    await expect(readFile(join(dir, "userData", "session.json"), "utf8")).rejects.toThrow();
+    const record = await readFile(join(dir, "userData", "session.json"), "utf8");
+    expect(record).toContain("doc.txt");
+    expect(record).not.toContain("secret.txt");
   });
 
   it("binds a restore id to the window that first restores it", async () => {
@@ -193,10 +200,8 @@ describe("main process session restore", () => {
 
     const ctrl = await mediaController(grants, sibling);
     const [listed] = await ctrl.handlers["media:siblings"](appEvent, anchor.token);
-    // Listing gives the renderer a token but does not make it recordable.
-    expect(listed.recordable).toBeUndefined();
+    // Listing gives the renderer a token but does not record anything by itself.
     expect(listed.sibling).toBe(true);
-    await expect(handlers["uniview:record-tab"](appEvent, listed.token)).rejects.toThrow(/not a file/i);
     await sessions.flush();
     expect(await readFile(join(dir, "userData", "session.json"), "utf8")).not.toContain("clip.mp4");
 
@@ -207,14 +212,13 @@ describe("main process session restore", () => {
 
     // A file the renderer merely named over open-path stays untrusted, so it cannot be recorded.
     const named = await handlers["uniview:open-path"](appEvent, namedPath);
-    await expect(handlers["uniview:record-tab"](appEvent, named.token)).rejects.toThrow(/not a file/i);
+    await expect(handlers["uniview:open-token"](appEvent, named.token)).rejects.toThrow(/not a file/i);
 
     // Its siblings cannot be confirmed either: the anchor grant itself is untrusted.
     const ctrl2 = await mediaController(grants, otherSibling);
     const [namedSibling] = await ctrl2.handlers["media:siblings"](appEvent, named.token);
     expect(namedSibling.sibling).toBeUndefined();
     await expect(handlers["uniview:open-token"](appEvent, namedSibling.token)).rejects.toThrow(/not a file/i);
-    await expect(handlers["uniview:record-tab"](appEvent, namedSibling.token)).rejects.toThrow(/not a file/i);
   });
 
   it("does not record a sibling of an untrusted path when the sibling was already granted by name", async () => {
@@ -226,8 +230,8 @@ describe("main process session restore", () => {
 
     const ctrl = await mediaController(grants, sibling);
     const [listed] = await ctrl.handlers["media:siblings"](appEvent, named.token);
-    expect(listed.recordable).toBeUndefined();
-    await expect(handlers["uniview:record-tab"](appEvent, listed.token)).rejects.toThrow(/not a file/i);
+    expect(listed.sibling).toBeUndefined();
+    await expect(handlers["uniview:open-token"](appEvent, listed.token)).rejects.toThrow(/not a file/i);
     await expect(stat(join(dir, "userData", "session.json"))).rejects.toThrow();
   });
 });
