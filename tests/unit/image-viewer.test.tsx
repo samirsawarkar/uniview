@@ -442,6 +442,52 @@ describe("ImageViewer", () => {
     expect(text).toContain("4032 × 3024");
   });
 
+  it("clears the previous photo's EXIF when navigating to one whose EXIF read fails", async () => {
+    const a: FileSource = { ...makeSource("with-exif.jpg", 4096), readAll: async () => exifJpeg() };
+    const b: FileSource = {
+      ...makeSource("no-exif.jpg", 2048),
+      readAll: async () => {
+        throw new Error("read failed");
+      },
+    };
+
+    await act(async () => {
+      root.render(
+        <ImageViewer
+          source={a}
+          detection={jpegDetection}
+          onReady={vi.fn()}
+          onOpen={vi.fn()}
+          getSiblings={vi.fn().mockResolvedValue([a, b])}
+        />,
+      );
+    });
+    const infoBtn = container.querySelector('button[aria-label="Image info"]') as HTMLButtonElement;
+    await act(async () => {
+      infoBtn.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const panelText = () => container.querySelector(".image-info-panel")?.textContent ?? "";
+    expect(panelText()).toContain("Canon EOS R5");
+    expect(panelText()).toContain("2021:02:03 04:05:06");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // The next photo has no readable EXIF: the panel must not keep showing the previous one's.
+    expect(panelText()).toContain("no-exif.jpg");
+    expect(panelText()).not.toContain("Canon EOS R5");
+    expect(panelText()).not.toContain("2021:02:03 04:05:06");
+    expect(panelText()).not.toContain("Camera");
+    expect(panelText()).not.toContain("Date taken");
+  });
+
   it("falls back to the plain img when ImageDecoder fails, then to the error card", async () => {
     class BrokenImageDecoder {
       constructor() {

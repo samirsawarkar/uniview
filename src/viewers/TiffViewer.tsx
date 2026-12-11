@@ -26,9 +26,6 @@ export function isBigTiff(buf: ArrayBuffer): boolean {
 
 /** Page dimensions from the TIFF tags, read before anything is decoded or allocated. */
 export function tiffPages(buf: ArrayBuffer): Page[] {
-  if (isBigTiff(buf)) {
-    throw new CorruptFileError("BigTIFF (>4 GB) is not supported by this decoder.");
-  }
   let ifds: UTIF.IFD[];
   try {
     ifds = UTIF.decode(buf);

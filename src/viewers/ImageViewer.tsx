@@ -48,6 +48,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     setFrameCount(0);
     setFrameDurations([]);
     setAnimFailed(false);
+    setExif({});
     animFrames.current = [];
   }, []);
 
