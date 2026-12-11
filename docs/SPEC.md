@@ -43,10 +43,38 @@ interface FileSource {
 
 interface ShellBridge {
   kind: "web" | "electron" | "capacitor";
-  pickFiles(): Promise<FileSource[]>;             // empty array if cancelled
-  openPath?(path: string): Promise<FileSource>;   // desktop only, omnibox paste and recent files
-  onExternalOpen(cb: (files: FileSource[]) => void): () => void; // file association, argv, share/VIEW intents
+  pickFiles(): Promise<FileSource[]>;
+  /** Open a file from the main process's own record (recent files); only opaque ids it handed out work. */
+  openRecent?(id: string): Promise<FileSource>;
+  /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
+  restoreSession?(id: string): Promise<FileSource>;
+  /** Confirm a media sibling the user opened; returns its restoreId when main trusts its provenance. */
+  openToken?(source: FileSource): Promise<string | undefined>;
+  /** Which saved restore ids point at files that no longer exist (stat only, no grants). */
+  sessionMissing?(ids: string[]): Promise<string[]>;
+  /** Open one OS File the person chose; the desktop preload resolves its real disk path. */
+  openFile?(file: File): Promise<FileSource[]>;
+  /** Open OS-dropped File handles that the preload resolved to real paths (desktop only). */
+  openDropped?(files: File[]): Promise<FileSource[]>;
+  /** This window's session slot; only the first window restores the previous session. */
+  windowSession?: { id: string; restore: boolean };
+  onExternalOpen(cb: (files: FileSource[]) => void): () => void;
+  onExternalOpenError?(cb: (message: string) => void): () => void;
   revealInFolder?(source: FileSource): void;
+  /** An OS thumbnail for a local file, when the platform has a thumbnailer. */
+  thumbnail?(source: FileSource, size: number): Promise<Blob | null>;
+  /** Real OS file icon as PNG bytes, when the shell can provide one. */
+  fileIcon?(source: FileSource, size?: "small" | "normal" | "large"): Promise<Blob | null>;
+  /** Native media capabilities (ffprobe, ffmpeg streaming, siblings, subtitles). */
+  media?: MediaBridge;
+  /** LAN transport to another computer's sharing service; absent where remote browsing is unavailable. */
+  remoteTransport?: RemoteTransport;
+  /** Sharing this computer with paired devices (desktop only). */
+  share?: ShareApi;
+  /** Agents panel API (desktop only). */
+  agents?: AgentsApi;
+  /** Whether a camera can be used to scan pairing QR codes. */
+  canScanQr?: boolean;
 }
 ```
 
@@ -80,8 +108,8 @@ Limits: files over 2 GB stream (media) or page (text/hex). In-memory parsers ref
 ## UI
 
 - Tab strip: favicon by kind, title, close (middle-click too), `+` new tab = home. Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+1..9.
-- Omnibox: shows the path or name of the active tab. Typing filters recent files and open tabs; Enter opens a pasted desktop path.
-- Home: drop zone, Open button, recent files (desktop reopens by path; web/mobile list names only).
+- Omnibox: shows the path or name of the active tab. Typing filters recent files and open tabs; Enter opens the selected entry.
+- Home: drop zone, Open button, recent files (desktop reopens by the opaque id its session record holds; web/mobile list names only). Drops go through the preload's `openFile(file)`; session tabs restore by `restoreId`.
 - Drag-and-drop anywhere opens each file in a new tab. Ctrl+O opens the picker.
 - Theme follows the system (light/dark).
 

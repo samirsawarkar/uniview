@@ -17,6 +17,17 @@ if (typeof (globalThis as any).ResizeObserver === "undefined") {
   };
 }
 
+/** Poll for a real rendered state; fixed sleeps race the lazy viewer chunks under load. */
+async function waitFor(check: () => boolean, label: string, timeout = 5000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeout) throw new Error(`Timed out waiting for ${label}`);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  }
+}
+
 function makeViewSpecSource(name: string, title: string, headingText: string): FileSource {
   const spec = {
     uniview: "view/1",
@@ -433,25 +444,20 @@ describe("Packet P17c-3: App wiring and agent renderer findings", () => {
         ]);
       });
 
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 60));
-      });
-
       // Initially renders text viewer
+      await waitFor(() => !!container?.querySelector(".text-viewer"), "text viewer after open");
       expect(container?.querySelector(".text-viewer")).not.toBeNull();
       expect(container?.querySelector(".image-viewer")).toBeNull();
 
       // 2. Now replace file content with PNG bytes and trigger reload
       isPng = true;
+      await waitFor(() => typeof (window as any).__univiewReloadActiveTab === "function", "reload hook");
       await act(async () => {
         await (window as any).__univiewReloadActiveTab?.();
       });
 
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 80));
-      });
-
       // After reload, detection re-runs on fresh source and renders image viewer!
+      await waitFor(() => !!container?.querySelector(".image-viewer"), "image viewer after reload");
       expect(container?.querySelector(".image-viewer")).not.toBeNull();
       expect(container?.querySelector(".text-viewer")).toBeNull();
 
@@ -476,9 +482,7 @@ describe("Packet P17c-3: App wiring and agent renderer findings", () => {
         );
       });
 
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 60));
-      });
+      await waitFor(() => !!container?.querySelector(".agent-content"), "agent view content");
 
       expect(container?.querySelector(".agent-content")).not.toBeNull();
       expect(container?.querySelector(".vs-title")?.textContent).toBe("Quarterly report");
