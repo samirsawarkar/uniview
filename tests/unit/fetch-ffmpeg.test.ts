@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,6 +30,13 @@ function testZip() {
       "ffmpeg-build/bin/ffmpeg.exe": new TextEncoder().encode("fresh-ffmpeg"),
       "ffmpeg-build/bin/ffprobe.exe": new TextEncoder().encode("fresh-ffprobe"),
     })
+  );
+  return { bytes, hash: sha256(bytes) };
+}
+
+function zipOf(entries: Record<string, string>) {
+  const bytes = Buffer.from(
+    zipSync(Object.fromEntries(Object.entries(entries).map(([name, text]) => [name, new TextEncoder().encode(text)])))
   );
   return { bytes, hash: sha256(bytes) };
 }
@@ -105,4 +112,25 @@ describe("fetch-ffmpeg archive verification", () => {
     expect(readFileSync(join(destDir, "ffprobe.exe"), "utf8")).toBe("fresh-ffprobe");
     expect(sha256(readFileSync(archivePath))).toBe(hash);
   });
+
+  it.each(["../escaped.txt", "ffmpeg-build/../../escaped.txt", "..\\\\escaped.txt", "C:/escaped.txt", "/escaped.txt"])(
+    "refuses archive entry %s that escapes the extract directory",
+    async (evil) => {
+      const root = tempRoot();
+      const { bytes, hash } = zipOf({
+        "ffmpeg-build/bin/ffmpeg.exe": "fresh-ffmpeg",
+        "ffmpeg-build/bin/ffprobe.exe": "fresh-ffprobe",
+        [evil]: "pwned",
+      });
+      cacheArchive(root, bytes);
+
+      await expect(fetchFfmpeg({ root, asset: ASSET, sha256: hash, fetchImpl: mockFetch(bytes) })).rejects.toThrow(
+        /unsafe archive entry/
+      );
+
+      expect(existsSync(join(root, "vendor", "ffmpeg", "escaped.txt"))).toBe(false);
+      expect(existsSync(exePath(root))).toBe(false);
+      expect(readdirSync(join(root, "vendor"))).toEqual(["ffmpeg-cache"]);
+    }
+  );
 });
