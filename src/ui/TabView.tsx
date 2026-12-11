@@ -14,10 +14,12 @@ export interface TabViewProps {
   onReady: (ms: number) => void;
   onOpen: (files: FileSource[]) => void;
   active?: boolean;
+  appFullScreen?: boolean;
+  onToggleAppFullScreen?: () => void;
 }
 
 /** Reads the head of a file, picks a viewer, and guarantees something readable is shown. */
-export function TabView({ source, detection: propDetection, onDetected, onReady, onOpen, active = true }: TabViewProps) {
+export function TabView({ source, detection: propDetection, onDetected, onReady, onOpen, active = true, appFullScreen, onToggleAppFullScreen }: TabViewProps) {
   const isAgentProp = Boolean(propDetection && (propDetection.kind === "viewspec" || propDetection.kind === "receipt"));
   const [detection, setDetection] = useState<Detection | null>(() => (isAgentProp ? propDetection! : null));
   const [override, setOverride] = useState<FormatKind | null>(null);
@@ -84,7 +86,7 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   return (
     <ViewerBoundary key={`${source.id}:${kind}`} source={source} onFallback={setOverride} fallbackUsed={override}>
       <Suspense fallback={<Loading />}>
-        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} {...(getSiblings ? { getSiblings } : {})} />
+        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} appFullScreen={appFullScreen} onToggleAppFullScreen={onToggleAppFullScreen} onFallback={setOverride} {...(getSiblings ? { getSiblings } : {})} />
       </Suspense>
     </ViewerBoundary>
   );

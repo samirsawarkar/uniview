@@ -59,7 +59,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
   };
 
   return (
-    <div className="hex-search" role="search">
+    <div className="hex-search" role="search" data-escape-layer>
       <input
         ref={inputRef}
         type="search"

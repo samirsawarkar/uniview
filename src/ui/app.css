@@ -94,6 +94,8 @@ input.grow { flex: 1; }
 .tab-new { width: 30px; height: 30px; padding: 0; border-radius: 50%; margin: 0 0 2px 4px; font-size: 18px; color: var(--fg-2); flex: none; }
 .top-open { height: 30px; padding: 0 12px; margin: 0 0 2px 6px; border: 1px solid var(--line); font-weight: 600; font-size: 13px; border-radius: 8px; color: var(--fg); flex: none; }
 .top-open:hover { background: var(--bg-3); }
+.top-fullscreen { width: 30px; height: 30px; padding: 0; margin: 0 0 2px 4px; border: 1px solid var(--line); border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-2); flex: none; }
+.top-fullscreen:hover { background: var(--bg-3); color: var(--fg); }
 .omnibar { display: flex; align-items: center; gap: 8px; padding: 6px 10px 8px; background: var(--tab-active); border-bottom: 1px solid var(--line); }
 .omni-open { border: 1px solid var(--line); font-weight: 600; }
 .omnibox-wrap { position: relative; flex: 1; display: flex; align-items: center; background: var(--bg-2); border-radius: 18px; padding: 0 12px; height: 34px; min-width: 0; }
@@ -1351,4 +1353,101 @@ h5.vs-heading { font-size: 0.9rem; }
 .agent-bar-end {
   min-height: 34px;
   white-space: nowrap;
+}
+
+/* ------------------------------------------------------------- full screen */
+/* Full screen shows the file and nothing else: the agent conversation bar is app chrome, so it
+   leaves with the tab strip and comes back when full screen ends. */
+.app.is-fullscreen .agent-bar {
+  display: none;
+}
+
+/* Only the active viewer stays on screen; its toolbar overlays the content and slides away when idle. */
+.app.is-fullscreen .tab-panel:not([hidden]) .viewer > .toolbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  transition: transform 0.18s ease, opacity 0.18s ease;
+}
+
+.app.is-fullscreen.is-idle .tab-panel:not([hidden]) .viewer > .toolbar {
+  transform: translateY(-100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Keyboard focus always wins over the idle hide. */
+.app.is-fullscreen.is-idle .tab-panel:not([hidden]) .viewer > .toolbar:focus-within {
+  transform: none;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.app.is-fullscreen.is-idle,
+.app.is-fullscreen.is-idle * {
+  cursor: none !important;
+}
+
+.fullscreen-hint {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 130;
+  padding: 10px 18px;
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.78);
+  color: #fff;
+  font-size: 14px;
+  pointer-events: none;
+}
+
+/* A 4 px strip at the top edge; hovering or focusing it reveals the exit button. */
+.fullscreen-edge {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  z-index: 120;
+  display: flex;
+  justify-content: flex-end;
+  background: transparent;
+  transition: height 0.15s ease, background 0.15s ease;
+}
+
+.fullscreen-edge:hover,
+.fullscreen-edge:focus-within {
+  height: 40px;
+  background: rgba(20, 20, 20, 0.72);
+}
+
+.fullscreen-edge .fullscreen-exit {
+  margin: 6px 10px 0 0;
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  border-radius: 8px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.fullscreen-edge:hover .fullscreen-exit,
+.fullscreen-edge:focus-within .fullscreen-exit {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.fullscreen-edge .fullscreen-exit:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app.is-fullscreen .tab-panel:not([hidden]) .viewer > .toolbar,
+  .fullscreen-edge {
+    transition: none;
+  }
 }

@@ -33,6 +33,8 @@ export interface TabStripProps {
   onReorder(fromId: string, insertIndex: number): void;
   onNew(): void;
   onOpen(): void;
+  /** When present, the strip shows the whole-app full screen button next to Open. */
+  onFullScreen?: () => void;
 }
 
 const MENU_WIDTH = 200;
@@ -53,6 +55,7 @@ export function TabStrip({
   onReorder,
   onNew,
   onOpen,
+  onFullScreen,
 }: TabStripProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef(new Map<string, HTMLDivElement>());
@@ -306,11 +309,25 @@ export function TabStrip({
       <button type="button" className="top-open" onClick={onOpen} title="Open files (Ctrl+O)">
         Open
       </button>
+      {onFullScreen && (
+        <button
+          type="button"
+          className="top-fullscreen"
+          onClick={onFullScreen}
+          aria-label="Full screen"
+          title="Full screen (F11)"
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
+          </svg>
+        </button>
+      )}
 
       {menu && menuTab && (
         <div
           className="tab-menu"
           role="menu"
+          data-escape-layer
           style={{ left: menu.x, top: menu.y }}
           aria-label={`Tab actions for ${menuTab.label}`}
         >

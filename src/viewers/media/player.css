@@ -16,6 +16,12 @@
   color: var(--fg);
 }
 
+.media-viewer.is-player-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 45;
+}
+
 .ytp-stage {
   position: relative;
   flex: 1;

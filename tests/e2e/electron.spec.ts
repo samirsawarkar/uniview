@@ -23,6 +23,19 @@ function launch(args: string[] = ["."], env: Record<string, string> = {}) {
   });
 }
 
+/** The position the renderer has actually persisted, so a test can wait for the write instead of guessing. */
+function savedResumeTime(page: import("@playwright/test").Page): Promise<number> {
+  return page.evaluate(() => {
+    try {
+      const list: unknown = JSON.parse(localStorage.getItem("uniview.resume.v1") ?? "[]");
+      const entry = Array.isArray(list) ? list.find((e: { t?: unknown }) => e && typeof e.t === "number" && e.t > 0) : null;
+      return entry ? (entry as { t: number }).t : 0;
+    } catch {
+      return 0;
+    }
+  });
+}
+
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
   const app = await launch([".", join(FX, "deck.pptx"), join(FX, "tone.wav"), join(FX, "pixel.png")]);
   try {
@@ -130,6 +143,34 @@ test("Ctrl+N opens an independent window and closing it keeps the first window u
     await expect(first.locator(".tab", { hasText: "deck.pptx" })).toBeVisible();
     await first.keyboard.press("Control+T");
     await expect(first.locator(".tab")).toHaveCount(2);
+  } finally {
+    await app.close();
+  }
+});
+
+test("F11 enters whole-window full screen, Ctrl+Tab still switches, and Esc restores", async () => {
+  const app = await launch([".", join(FX, "report.pdf"), join(FX, "charter.docx")]);
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator(".tab")).toHaveCount(2, { timeout: 20_000 });
+    const panel = page.locator(".tab-panel:not([hidden])");
+    await expect(panel.getByTestId("docx-body")).toContainText("UniView opens every file offline.");
+
+    await page.keyboard.press("F11");
+    await expect(page.locator(".chrome")).toHaveCount(0);
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen()), { timeout: 15_000 })
+      .toBe(true);
+
+    await page.keyboard.press("Control+Tab");
+    await expect(panel.getByLabel("Current page")).toHaveValue("1");
+    await expect(panel.locator(".textLayer")).toContainText("Hello from UniView");
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".chrome")).toBeVisible();
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen()), { timeout: 15_000 })
+      .toBe(false);
   } finally {
     await app.close();
   }
@@ -262,8 +303,12 @@ test("shows resume toast after reopening a video from a saved mid-playback posit
 
       await page.keyboard.press("4");
       await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 5_000 }).toBeGreaterThanOrEqual(11);
+      // End on a pause so the player flushes its position, then wait until that position is really in the
+      // resume store. Closing on the strength of React's unmount cleanup was the flaky part.
+      const wasPaused = await video.evaluate((v: HTMLVideoElement) => v.paused);
       await page.keyboard.press("Space");
-      await page.keyboard.press("Space");
+      if (wasPaused) await page.keyboard.press("Space");
+      await expect.poll(() => savedResumeTime(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(11);
     } finally {
       await app1.close();
     }

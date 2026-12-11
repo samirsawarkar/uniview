@@ -102,7 +102,7 @@ export function PresenterView({
 
   if (!s || allHidden) {
     return (
-      <div className="presenter" onClick={onExit}>
+      <div className="presenter" onClick={onExit} data-escape-layer>
         <div className="presenter-empty">
           <p>All slides in this presentation are hidden.</p>
           <button type="button" onClick={onExit}>
@@ -124,7 +124,7 @@ export function PresenterView({
     const nextSlideObj = nextIdx !== activeIndex ? slides[nextIdx] : undefined;
 
     return (
-      <div className="presenter presenter-view" data-testid="presenter-view">
+      <div className="presenter presenter-view" data-testid="presenter-view" data-escape-layer>
         <div className="presenter-pv-top">
           <span className="presenter-pv-count">
             Slide {activeIndex + 1} of {slides.length}
@@ -221,6 +221,7 @@ export function PresenterView({
   return (
     <div
       className="presenter"
+      data-escape-layer
       onClick={() => {
         if (swiped.current) {
           swiped.current = false;

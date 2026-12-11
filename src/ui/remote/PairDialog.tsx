@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HostRecord } from "../../../shared/remote-client.mjs";
 import type { RemoteTransport } from "../../core/types";
 import { pair } from "../../remote/connections";
@@ -18,6 +18,27 @@ export function PairDialog({ transport, canScan, onClose, onPaired }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const opener = useRef<HTMLElement | null>(null);
+  const close = useCallback(() => {
+    onClose();
+    opener.current?.focus();
+  }, [onClose]);
+
+  useEffect(() => {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }, []);
+
+  // Escape closes the dialog like Cancel, and focus goes back to the control that opened it.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [close]);
+
   const submit = async (text: string) => {
     if (busy) return;
     setBusy(true);
@@ -32,7 +53,7 @@ export function PairDialog({ transport, canScan, onClose, onPaired }: {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pair-title">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="pair-title" data-escape-layer>
       <div className="modal" data-testid="pair-dialog">
         <h2 id="pair-title">Connect a computer</h2>
         <p className="muted small">
@@ -51,7 +72,7 @@ export function PairDialog({ transport, canScan, onClose, onPaired }: {
         {error && <div className="banner warn" role="alert">{error}</div>}
         <div className="row right">
           {canScan && !scanning && <button onClick={() => setScanning(true)}>Scan QR code</button>}
-          <button onClick={onClose}>Cancel</button>
+          <button onClick={close}>Cancel</button>
           <button className="primary" disabled={!code.trim() || busy} onClick={() => void submit(code)} data-testid="pair-connect">Connect</button>
         </div>
       </div>

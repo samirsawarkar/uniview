@@ -466,7 +466,8 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isInputFocused()) return;
-      if (e.key === "F11" || (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "f" || e.key === "F"))) {
+      // F11 is the app-wide full screen; F stays the image's own element full screen.
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "f" || e.key === "F")) {
         e.preventDefault();
         toggleFullscreen();
       } else if (e.key === "Escape" && isFullscreen) {
@@ -538,7 +539,7 @@ export function ZoomStage({ label, natural, onReady, render, active = true, extr
         <button onClick={() => setRotation((r) => (r + 90) % 360)} aria-label="Rotate" title="Rotate right (R)">⟳</button>
         <button onClick={() => setFlipX((v) => !v)} className={flipX ? "active" : ""} aria-label="Flip horizontal" title="Flip horizontal">⇄</button>
         <button onClick={() => setFlipY((v) => !v)} className={flipY ? "active" : ""} aria-label="Flip vertical" title="Flip vertical">⇅</button>
-        <button onClick={toggleFullscreen} className={isFullscreen ? "active" : ""} aria-label="Fullscreen" title="Fullscreen (F11)">⛶</button>
+        <button onClick={toggleFullscreen} className={isFullscreen ? "active" : ""} aria-label="Fullscreen" title="Fullscreen (F)">⛶</button>
         {extraToolbar}
         <Spacer />
         <span className="muted small">{label}{natural ? ` · ${natural.w} × ${natural.h}` : ""}</span>

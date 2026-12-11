@@ -13,7 +13,7 @@ import { installShutdownDismiss } from "./lib/review-ipc.mjs";
 import { createAppAgents, detectEarlyArgv, runEarlyCli, runEarlyMcp, buildEarlyLaunchOptions } from "./lib/app-agents.mjs";
 import { buildMcpErrorMessage } from "./lib/mcp-runner.mjs";
 import { GrantStore, checkReadArgs, contentType, filesFromArgv, isAllowedUrl, isAppFrame, parseRange, safeJoin } from "./lib/core.mjs";
-import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
+import { attachFullScreenRestore, createSetFullScreenHandler, isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
 import { createAgentConnect } from "./lib/agent-connect.mjs";
 import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
 import { createMediaFiles } from "./lib/media-files.mjs";
@@ -824,6 +824,10 @@ function registerIpc() {
     if (!fromApp(e)) return;
     void openNewWindow();
   });
+  ipcMain.handle(
+    "uniview:set-full-screen",
+    createSetFullScreenHandler({ BrowserWindow, fromApp })
+  );
   ipcMain.handle("agent:send-message", guard(async (_e, args) => {
     if (!args || typeof args !== "object") throw new Error("Invalid arguments");
     const { sessionId, text, documentPath } = args;
@@ -907,7 +911,16 @@ function buildMenu() {
     {
       label: "View",
       submenu: [
-        { role: "togglefullscreen" },
+        {
+          label: "Full screen",
+          accelerator: "F11",
+          // F11 is handled by the renderer so the UI hides with the window; the menu only shows the shortcut.
+          registerAccelerator: false,
+          click: () => {
+            const target = BrowserWindow.getFocusedWindow() || win;
+            if (target) target.setFullScreen(!target.isFullScreen());
+          },
+        },
         { type: "separator" },
         {
           label: "Agents",
@@ -991,6 +1004,14 @@ async function createWindow() {
   const windowId = window.id;
   window.webContents.setVisualZoomLevelLimits(1, 1);
   if (!win) win = window;
+  // Full screen can also be entered or left outside the renderer (menu, Windows key + Up).
+  attachFullScreenRestore(window);
+  window.on("enter-full-screen", () => {
+    if (!window.isDestroyed()) window.webContents.send("uniview:full-screen-changed", true);
+  });
+  window.on("leave-full-screen", () => {
+    if (!window.isDestroyed()) window.webContents.send("uniview:full-screen-changed", false);
+  });
   window.webContents.on("before-input-event", (event, input) => {
     if (isNewWindowShortcut(input)) {
       event.preventDefault();

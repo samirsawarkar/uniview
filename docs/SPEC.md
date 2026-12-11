@@ -75,6 +75,10 @@ interface ShellBridge {
   agents?: AgentsApi;
   /** Whether a camera can be used to scan pairing QR codes. */
   canScanQr?: boolean;
+  /** Enter or leave whole-app full screen: native window on desktop, the Fullscreen API on web and phone. */
+  setFullScreen?(on: boolean): Promise<void>;
+  /** Follow full-screen changes made outside the renderer (menu, OS shortcut, Windows key + Up). */
+  onFullScreenChange?(cb: (on: boolean) => void): () => void;
 }
 ```
 
@@ -111,11 +115,12 @@ Limits: files over 2 GB stream (media) or page (text/hex). In-memory parsers ref
 - Omnibox: shows the path or name of the active tab. Typing filters recent files and open tabs; Enter opens the selected entry.
 - Home: drop zone, Open button, recent files (desktop reopens by the opaque id its session record holds; web/mobile list names only). Drops go through the preload's `openFile(file)`; session tabs restore by `restoreId`.
 - Drag-and-drop anywhere opens each file in a new tab. Ctrl+O opens the picker.
+- Full screen (F11, or the button next to Open, or View > Full screen): the desktop window covers the screen with no title bar, and the tab strip and app header are hidden so only the active viewer shows. Viewer toolbars slide away after 2.5 s without mouse movement and return on mouse move or keyboard focus. Esc leaves full screen after any open dialog, menu, find bar, presenter or player full screen has closed; closing the last tab also leaves it. The mode is not remembered across launches.
 - Theme follows the system (light/dark).
 
 ## Electron security
 
-`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`. App served from the `uniview://app/` scheme. Files served from `uniview-file://<token>` with HTTP range support, only for paths the user granted (picker, drop, argv/file association, recent list confirmed by the user). Every other request is cancelled. `will-navigate` and `window.open` are denied. Single instance; second-instance argv opens files in tabs. IPC channels are allow-listed and validate their arguments.
+`contextIsolation: true`, `sandbox: true`, `nodeIntegration: false`, `webSecurity: true`. App served from the `uniview://app/` scheme. Files served from `uniview-file://<token>` with HTTP range support, only for paths the user granted (picker, drop, argv/file association, recent list confirmed by the user). Every other request is cancelled. `will-navigate` and `window.open` are denied. Single instance; second-instance argv opens files in tabs. IPC channels are allow-listed and validate their arguments. `uniview:set-full-screen` takes only a boolean, is accepted only from the app frame, and acts only on the sender's own `BrowserWindow`; `enter-full-screen` and `leave-full-screen` are reported back on `uniview:full-screen-changed`.
 
 ## Packaging and Agent Integration
 
