@@ -61,6 +61,18 @@ jobs:
       - name: End-to-end (web and phone-size viewport)
         run: npx playwright test --project=web --project=mobile
 
+      # The media tests generate their clips with the bundled LGPL FFmpeg. Only the pinned archive is
+      # cached; fetch-ffmpeg.mjs re-hashes it and extracts fresh on every run, so a tampered archive
+      # or extracted binary is replaced before use.
+      - name: Cache FFmpeg archive
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg-cache
+          key: ffmpeg-archive-${{ runner.os }}-${{ hashFiles('scripts/fetch-ffmpeg.mjs') }}
+
+      - name: Fetch bundled FFmpeg
+        run: node scripts/fetch-ffmpeg.mjs
+
       # The Electron tests drive the real desktop window and the built dist/ folder. Windows runners
       # have an interactive desktop, so no virtual display (xvfb) is needed.
       - name: End-to-end (Electron)
@@ -94,6 +106,17 @@ jobs:
 
       - name: Production build
         run: npx vite build
+
+      - name: Cache FFmpeg archive
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg-cache
+          key: ffmpeg-archive-${{ runner.os }}-${{ hashFiles('scripts/fetch-ffmpeg.mjs') }}
+
+      # electron-builder copies vendor/ffmpeg/win-x64 to resources/ffmpeg; without it the installer ships
+      # without media codecs. check-ffmpeg.mjs (beforePack) refuses such a package.
+      - name: Fetch bundled FFmpeg
+        run: node scripts/fetch-ffmpeg.mjs
 
       - name: Package with electron-builder (no publishing)
         run: npx electron-builder --win --config electron-builder.json --publish never

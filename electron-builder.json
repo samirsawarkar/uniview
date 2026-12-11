@@ -25,6 +25,7 @@
   ],
   "asar": true,
   "npmRebuild": false,
+  "beforePack": "./scripts/check-ffmpeg.mjs",
   "electronLanguages": [
     "en-US"
   ],
