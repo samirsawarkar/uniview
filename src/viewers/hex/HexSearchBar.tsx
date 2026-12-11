@@ -31,16 +31,37 @@ export function HexSearchBar(props: HexSearchBarProps) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<SearchMode>("text");
   const inputRef = useRef<HTMLInputElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const lastSearch = useRef<{ query: string; mode: SearchMode } | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const previous = document.activeElement;
+    if (previous instanceof HTMLElement && !previous.closest(".hex-search")) returnFocus.current = previous;
     inputRef.current?.focus();
     inputRef.current?.select();
   }, [open]);
 
   if (!open) return null;
   const searchable = query.trim() !== "";
+
+  const close = () => {
+    onClose();
+    const previous = returnFocus.current;
+    if (previous?.isConnected) previous.focus();
+  };
+
+  // Escape is read on the bar, not the input: with the search-type select focused the bar used to
+  // stay open, because the viewer skips Escape for editable targets.
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+    } else if (event.key === "Enter" && event.target === inputRef.current) {
+      event.preventDefault();
+      startOrStep(event.shiftKey ? -1 : 1);
+    }
+  };
 
   // Enter and Find share this: step an existing scan, or start one and remember it.
   const startOrStep = (step: 1 | -1) => {
@@ -59,7 +80,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
   };
 
   return (
-    <div className="hex-search" role="search" data-escape-layer>
+    <div className="hex-search" role="search" data-escape-layer onKeyDown={handleKeyDown}>
       <input
         ref={inputRef}
         type="search"
@@ -67,22 +88,15 @@ export function HexSearchBar(props: HexSearchBarProps) {
         placeholder={mode === "hex" ? "DE AD BE EF" : "Text to find"}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            startOrStep(event.shiftKey ? -1 : 1);
-          } else if (event.key === "Escape") {
-            event.preventDefault();
-            onClose();
-          }
-        }}
       />
       <select
         aria-label="Search type"
         value={mode}
         onChange={(event) => {
           setMode(event.target.value as SearchMode);
-          event.currentTarget.blur();
+          // Hand the keys back to the query box (the select would swallow arrows), and keep focus
+          // inside the bar so Escape still closes it.
+          inputRef.current?.focus();
         }}
       >
         <option value="text">Text (UTF-8)</option>
@@ -107,7 +121,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
           </button>
         </>
       )}
-      <button aria-label="Close search" onClick={onClose}>
+      <button aria-label="Close search" onClick={close}>
         ×
       </button>
     </div>
