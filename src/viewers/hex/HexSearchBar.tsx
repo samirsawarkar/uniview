@@ -31,6 +31,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<SearchMode>("text");
   const inputRef = useRef<HTMLInputElement>(null);
+  const lastSearch = useRef<{ query: string; mode: SearchMode } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -53,7 +54,17 @@ export function HexSearchBar(props: HexSearchBarProps) {
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
-            if (searchable) onSearch(query, mode);
+            if (!searchable) return;
+            // Like HxD: Enter steps to the next hit of the current search; only a changed
+            // query or mode starts a new scan.
+            const last = lastSearch.current;
+            if (hits > 0 && last?.query === query && last.mode === mode) {
+              if (event.shiftKey) onPrev();
+              else onNext();
+              return;
+            }
+            lastSearch.current = { query, mode };
+            onSearch(query, mode);
           } else if (event.key === "Escape") {
             event.preventDefault();
             onClose();

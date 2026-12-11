@@ -194,6 +194,41 @@ describe("HexViewer", () => {
     expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
   });
 
+  it("steps through hits with Enter and Shift+Enter, wrapping at both ends", async () => {
+    await render(makeSource(makeBytes(0, "Hello hex world. HELLO again.")));
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    expect(input).toBeTruthy();
+    await setValue(input, "hello");
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x0 (0)");
+
+    // The same query is already scanned: Enter moves on instead of starting over.
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x11 (17)");
+
+    // Next past the last hit wraps to the first.
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x0 (0)");
+
+    // Previous from the first hit wraps to the last.
+    await key(input!, { key: "Enter", shiftKey: true });
+    expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x11 (17)");
+    await key(input!, { key: "Enter", shiftKey: true });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x0 (0)");
+
+    // A changed query restarts the search at its first hit.
+    await setValue(input, "again");
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 1");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x17 (23)");
+  });
+
   it("searches raw bytes when the query is a hex string", async () => {
     const bytes = new Uint8Array(64);
     bytes[32] = 0xde;

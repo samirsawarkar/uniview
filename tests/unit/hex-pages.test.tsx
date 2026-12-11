@@ -8,16 +8,18 @@ import { HEX_PAGE, useHexPages } from "../../src/viewers/hex/useHexPages";
 
 describe("useHexPages", () => {
   it("keeps at most 64 pages cached when the window scrolls fast", async () => {
+    // Every read waits until the test resolves it, so the order is fixed: move on
+    // first (which aborts the read), then resolve it as a late reply.
+    const reads: Array<() => void> = [];
     const source: FileSource = {
       id: "hex-pages",
       name: "pages.bin",
       size: HEX_PAGE * 2000,
       readAll: async () => new ArrayBuffer(0),
-      readRange: async (start, end) => {
-        // A slow read, so the next window change cancels this effect before it finishes.
-        await new Promise((resolve) => setTimeout(resolve, 1));
-        return new ArrayBuffer(end - start);
-      },
+      readRange: (start, end) =>
+        new Promise<ArrayBuffer>((resolve) => {
+          reads.push(() => resolve(new ArrayBuffer(end - start)));
+        }),
       url: async () => "blob:hex-pages",
       release: () => {},
     };
@@ -31,31 +33,47 @@ describe("useHexPages", () => {
       return null;
     }
 
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
     await act(async () => {
       root.render(<Probe />);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(pages.size).toBe(3);
 
-    // Each commit cancels the previous effect mid-read; aborted pages must not pile up.
+    // Read the first window to completion, one page per reply.
+    while (pages.size < 3) {
+      expect(reads.length).toBe(1);
+      reads.shift()!();
+      await flush();
+    }
+
+    // Each move aborts the read of the previous window. Its late reply must be
+    // dropped; the old code cached that page although the effect was cancelled.
+    let aborted: (() => void) | undefined;
     for (let index = 1; index <= 120; index++) {
       await act(async () => {
         moveTo(index * 5, index * 5 + 2);
       });
+      if (aborted) {
+        aborted();
+        await flush();
+      }
+      aborted = reads.shift();
     }
-    // Abort the last effect too, before its reads finish, and ask for a window still cached:
-    // nothing new to fetch, so only eviction can shrink the cache.
+
+    // Abort the last read too and ask for the cached first window: nothing new to fetch.
     await act(async () => {
       moveTo(0, 2);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    });
+    aborted!();
+    await flush();
 
     expect(pages.size).toBeLessThanOrEqual(64);
     await act(async () => root.unmount());
