@@ -48,7 +48,7 @@ test('hard.pptx presentation mode and hidden slide navigation', async ({ page })
     await expect(hiddenSlideBtn.getByText(/hidden/i).or(hiddenSlideBtn.locator('[aria-label*="hidden" i]')).first()).toBeVisible();
   }
 
-  await page.getByRole('button', { name: /Present/ }).click();
+  await page.getByRole('button', { name: '▶ Present' }).click();
   await expect(page.getByText('Hard Deck')).toBeVisible();
 
   await page.getByRole('button', { name: 'Next slide' }).click();
@@ -67,7 +67,7 @@ test('hard.pptx presentation mode and hidden slide navigation', async ({ page })
     await activePanel.locator('.pptx-main [data-slide="1"]').evaluate((el: HTMLElement) => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
   }
   await expect(hiddenSlideBtn).toHaveClass(/active/);
-  await page.getByRole('button', { name: /Present/ }).click();
+  await page.getByRole('button', { name: '▶ Present' }).click();
   await expect(page.getByText('Conclusion')).toBeVisible();
 });
 
@@ -97,11 +97,11 @@ test('hard.pptx all hidden slides shows message and exits to toolbar', async ({ 
     buffer: Buffer.from(zipSync(entries)),
   });
 
-  await page.getByRole('button', { name: /Present/ }).click();
+  await page.getByRole('button', { name: '▶ Present' }).click();
   await expect(page.getByText(/all slides.*hidden/i)).toBeVisible();
 
   await page.getByRole('button', { name: 'Exit (Esc)', exact: true }).first().click();
-  await expect(page.getByRole('button', { name: /Present/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: '▶ Present' })).toBeVisible();
 });
 
 test('hard.xlsx renders merged summary cell, formatted numbers, and scrolls wide columns', async ({ page }) => {

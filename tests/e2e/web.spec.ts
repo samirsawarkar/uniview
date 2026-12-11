@@ -27,11 +27,15 @@ test("home page offers opening files", async ({ page }) => {
 
 test("PDF renders its pages and finds text", async ({ page }) => {
   await open(page, "report.pdf");
-  await expect(panel(page).getByTestId("pdf-page")).toHaveText("Page 1 of 1");
+  await expect(panel(page).getByLabel("Current page")).toHaveValue("1");
+  await expect(panel(page).getByTestId("pdf-page-total")).toHaveText("/ 1");
   await expect(panel(page).locator(".textLayer")).toContainText("Hello from UniView");
-  await panel(page).getByLabel("Find in PDF").fill("uniview");
-  await panel(page).getByLabel("Find in PDF").press("Enter");
-  await expect(panel(page).getByText("Found on page 1")).toBeVisible();
+  await panel(page).getByRole("button", { name: "Find", exact: true }).click();
+  const find = panel(page).getByRole("textbox", { name: "Find", exact: true });
+  await find.fill("uniview");
+  await find.press("Enter");
+  await expect(panel(page).locator(".uv-find-count")).toHaveText(/^[1-9]\d* of [1-9]\d*$/);
+  await expect(panel(page).locator(".pdf-find-hit").first()).toBeVisible();
 });
 
 test("Word document renders", async ({ page }) => {
@@ -89,7 +93,12 @@ test("EPUB renders chapters without running book scripts", async ({ page }) => {
   await open(page, "book.epub");
   const frame = panel(page).frameLocator("[data-testid=epub-frame]");
   await expect(frame.locator("body")).toContainText("It was a bright cold day.");
-  await panel(page).getByRole("button", { name: "Chapter Two" }).click();
+  const chapterTwo = panel(page).getByRole("button", { name: "Chapter Two" });
+  // Phone widths start with the table of contents closed.
+  if (!(await chapterTwo.isVisible())) {
+    await panel(page).getByRole("button", { name: "Table of contents" }).click();
+  }
+  await chapterTwo.click();
   await expect(frame.locator("body")).toContainText("The end.");
   const hacked = await panel(page).locator("[data-testid=epub-frame]").evaluate((f: HTMLIFrameElement) => (f.contentWindow as unknown as { hacked?: boolean }).hacked ?? null);
   expect(hacked).toBeNull();
@@ -107,7 +116,7 @@ test("rail click on a deck of short slides keeps the clicked slide", async ({ pa
   await lastSlide.click();
   await expect.poll(() => main.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   await expect(lastSlide).toHaveClass(/active/);
-  await panel(page).getByRole("button", { name: /Present/ }).click();
+  await panel(page).getByRole("button", { name: "▶ Present" }).click();
   await expect(page.getByText("Conclusion")).toBeVisible();
 });
 
@@ -130,7 +139,8 @@ test("rail click with no scroll still releases the pin", async ({ page }) => {
 
 test("ZIP entries open in new tabs", async ({ page }) => {
   await open(page, "bundle.zip");
-  await panel(page).getByRole("button", { name: "data/report.md" }).click();
+  await panel(page).getByRole("row", { name: "data", exact: true }).dblclick();
+  await panel(page).getByRole("row", { name: /report\.md/ }).dblclick();
   await expect(page.locator(".tab.active")).toContainText("report.md");
   await expect(panel(page).getByTestId("markdown")).toContainText("Nested report");
 });
@@ -140,9 +150,11 @@ test("Markdown is sanitized, JSON shows a tree, code is highlighted", async ({ p
   await expect(panel(page).getByTestId("markdown")).toContainText("Release notes");
   expect(await panel(page).getByTestId("markdown").innerHTML()).not.toContain("<script");
   await open(page, "data.json");
-  await expect(panel(page).getByTestId("json-tree")).toContainText('"formats"');
+  const jsonTree = panel(page).getByRole("tree", { name: "JSON tree" });
+  await expect(jsonTree).toContainText("formats");
+  await expect(jsonTree).toContainText("pdf");
   await open(page, "app.ts");
-  await expect(panel(page).locator(".hljs .hljs-keyword").first()).toBeVisible();
+  await expect(panel(page).locator(".hljs-keyword").first()).toBeVisible();
 });
 
 test("images, SVG and audio open", async ({ page }) => {
@@ -152,14 +164,15 @@ test("images, SVG and audio open", async ({ page }) => {
   await expect(panel(page).locator(".image-viewer img")).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked ?? null)).toBeNull();
   await open(page, "tone.wav");
-  await expect(panel(page).getByTestId("audio")).toBeVisible();
+  await expect(panel(page).locator(".ytp-audio-shell")).toBeVisible();
+  await expect(panel(page).getByTestId("audio")).toBeAttached();
 });
 
 test("broken and unknown files never leave a blank tab", async ({ page }) => {
   await open(page, "broken.pdf");
   await expect(panel(page).getByTestId("error-panel")).toContainText("could not be read");
   await panel(page).getByRole("button", { name: "View as hex" }).click();
-  await expect(panel(page).getByTestId("hex")).toContainText("25 50 44 46");
+  await expect(panel(page).getByTestId("hex")).toContainText("25504446");
   await open(page, "random.bin");
   await expect(panel(page).getByTestId("hex")).toBeVisible();
   await open(page, "minutes.doc");
@@ -187,7 +200,7 @@ test("a truncated ZIP can still be viewed as hex (finding 2)", async ({ page }) 
   await open(page, "broken.zip");
   await expect(panel(page).getByTestId("error-panel")).toBeVisible();
   await panel(page).getByRole("button", { name: "View as hex" }).click();
-  await expect(panel(page).getByTestId("hex")).toContainText("50 4b 03 04");
+  await expect(panel(page).getByTestId("hex")).toContainText("504b0304");
 });
 
 test("short UTF-8 text is not mistaken for Windows-1252 (finding 5)", async ({ page }) => {
@@ -201,7 +214,7 @@ test("TIFF and font files render", async ({ page }) => {
   await expect(panel(page).locator(".image-viewer canvas")).toBeVisible();
   await open(page, "sans.ttf");
   await expect(panel(page).getByTestId("font-sheet")).toContainText("The quick brown fox");
-  const family = await panel(page).locator(".font-row div").first().evaluate((el) => getComputedStyle(el).fontFamily);
+  const family = await panel(page).locator(".fv-line").first().evaluate((el) => getComputedStyle(el).fontFamily);
   expect(family).toContain("uv-font-");
 });
 
@@ -223,13 +236,13 @@ test("a recently opened image shows in the recent list on the home page", async 
   await open(page, "pixel.png");
   await expect(panel(page).locator("img").first()).toBeVisible();
   await page.locator(".tab-new").click();
-  const recent = page.locator(".recents .recent").filter({ hasText: "pixel.png" });
+  const recent = page.locator(".recents .recent-tile").filter({ hasText: "pixel.png" });
   await expect(recent).toBeVisible();
   await expect(recent.locator(".recent-name")).toHaveText("pixel.png");
   // Files without a thumbnail also show in the recent list.
   await open(page, "notes.md");
   await page.locator(".tab-new").click();
-  await expect(page.locator(".recents .recent").filter({ hasText: "notes.md" })).toBeVisible();
+  await expect(page.locator(".recents .recent-tile").filter({ hasText: "notes.md" })).toBeVisible();
 });
 
 test("Ctrl+wheel zooms an image", async ({ page }) => {
@@ -247,7 +260,7 @@ test("Ctrl+wheel zooms an image", async ({ page }) => {
 
 test("Ctrl+wheel zooms a PDF", async ({ page }) => {
   await open(page, "report.pdf");
-  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  const zoomBtn = panel(page).getByTestId("pdf-zoom-label");
   await expect(zoomBtn).toBeVisible();
   const initPercent = parseInt(await zoomBtn.innerText(), 10);
   const pages = panel(page).locator(".pdf-pages");
@@ -303,7 +316,7 @@ test("keyboard zoom leaves a hidden tab alone", async ({ page }) => {
 
 test("double-click on a PDF: glyph keeps word selection, empty page area zooms", async ({ page }) => {
   await open(page, "report.pdf");
-  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  const zoomBtn = panel(page).getByTestId("pdf-zoom-label");
   await expect(zoomBtn).toBeVisible();
   const fitPercent = parseInt(await zoomBtn.innerText(), 10);
   const pages = panel(page).locator(".pdf-pages");
@@ -330,7 +343,7 @@ test("double-click on a PDF: glyph keeps word selection, empty page area zooms",
 test("two-finger pinch zooms PDF on mobile", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP pinch requires Chromium");
   await open(page, "report.pdf");
-  const zoomBtn = panel(page).getByRole("button", { name: /%/ });
+  const zoomBtn = panel(page).getByTestId("pdf-zoom-label");
   await expect(zoomBtn).toBeVisible();
   const initPercent = parseInt(await zoomBtn.innerText(), 10);
 

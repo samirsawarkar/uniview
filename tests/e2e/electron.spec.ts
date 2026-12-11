@@ -8,8 +8,23 @@ import type { AddressInfo } from "node:net";
 const FX = join(process.cwd(), "fixtures", "generated");
 const FFMPEG = join(process.cwd(), "vendor", "ffmpeg", "win-x64", "ffmpeg.exe");
 
+/** A throwaway profile per launch: session restore must never leak tabs between tests or runs. */
+function freshProfile(): string {
+  const base = join(process.cwd(), "test-results", "electron-profiles");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, "run-"));
+}
+
+function launch(args: string[] = ["."], env: Record<string, string> = {}) {
+  return electron.launch({
+    args,
+    cwd: process.cwd(),
+    env: { ...process.env, UNIVIEW_USER_DATA: freshProfile(), ...env } as Record<string, string>,
+  });
+}
+
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
-  const app = await electron.launch({ args: [".", join(FX, "deck.pptx"), join(FX, "tone.wav")], cwd: process.cwd() });
+  const app = await launch([".", join(FX, "deck.pptx"), join(FX, "tone.wav")]);
   try {
     const page = await app.firstWindow();
     await expect(page.locator(".tab")).toHaveCount(2, { timeout: 20_000 });
@@ -81,7 +96,7 @@ test("desktop shell opens argv files, streams media and blocks the network", asy
 });
 
 test("Ctrl+N opens an independent window and closing it keeps the first window usable", async () => {
-  const app = await electron.launch({ args: [".", join(FX, "deck.pptx")], cwd: process.cwd() });
+  const app = await launch([".", join(FX, "deck.pptx")]);
   try {
     const first = await app.firstWindow();
     await expect(first.locator(".tab", { hasText: "deck.pptx" })).toBeVisible();
@@ -106,7 +121,7 @@ test("Ctrl+N opens an independent window and closing it keeps the first window u
 });
 
 test("clicking Share with phone on Home opens the Sharing panel with turn-on and pair controls", async () => {
-  const app = await electron.launch({ args: ["."], cwd: process.cwd() });
+  const app = await launch();
   try {
     const page = await app.firstWindow();
     const openSharing = page.locator('[data-testid="open-sharing"]');
@@ -144,7 +159,7 @@ test("opens a generated MKV (h264 + AC3 + embedded SRT), plays via remux and sho
       mkvPath,
     ], { stdio: "pipe", windowsHide: true });
 
-    const app = await electron.launch({ args: [".", mkvPath], cwd: process.cwd() });
+    const app = await launch([".", mkvPath]);
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".tab", { hasText: "sample.mkv" })).toBeVisible({ timeout: 20_000 });
@@ -185,7 +200,7 @@ test("opens an MP4 in a folder with 3 numbered clips and Shift+N goes to the nex
       ], { stdio: "pipe", windowsHide: true });
     }
 
-    const app = await electron.launch({ args: [".", join(dir, "clip1.mp4")], cwd: process.cwd() });
+    const app = await launch([".", join(dir, "clip1.mp4")]);
     try {
       const page = await app.firstWindow();
       await expect(page.locator(".tab")).toHaveCount(1, { timeout: 20_000 });
