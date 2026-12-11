@@ -78,6 +78,17 @@ jobs:
       - name: Production build
         run: npx vite build
 
+      - name: Cache bundled FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: vendor/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/fetch-ffmpeg.mjs') }}
+
+      # electron-builder copies vendor/ffmpeg/win-x64 to resources/ffmpeg; without it the release ships
+      # without media codecs. check-ffmpeg.mjs (beforePack) refuses such a package.
+      - name: Fetch bundled FFmpeg
+        run: node scripts/fetch-ffmpeg.mjs
+
       - name: Package the Windows app with electron-builder (unsigned, no publishing)
         run: npx electron-builder --win --config electron-builder.json --config.directories.output=release-out --publish never
 
