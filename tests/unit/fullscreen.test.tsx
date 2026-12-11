@@ -1,9 +1,18 @@
 import { act } from "react";
+import { readFileSync } from "node:fs";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/ui/App";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+// jsdom does not load imported CSS files, so the real stylesheet goes into the document and
+// getComputedStyle answers from it: the assertions below run against src/ui/app.css itself.
+beforeAll(() => {
+  const style = document.createElement("style");
+  style.textContent = readFileSync("src/ui/app.css", "utf8");
+  document.head.appendChild(style);
+});
 
 let externalOpenCb: ((files: any[]) => void) | null = null;
 let fullScreenCb: ((on: boolean) => void) | null = null;
@@ -223,6 +232,24 @@ describe("app-wide full screen", () => {
       toolbarButton.focus();
     });
     expect(app().classList.contains("is-idle")).toBe(false);
+  });
+
+  it("hides the agent conversation bar in full screen and shows it again on exit", async () => {
+    await renderApp();
+    await openFiles({ ...makeSource("a.txt"), sessionId: "session-1" });
+    const bar = () => container.querySelector(".agent-bar") as HTMLElement | null;
+    expect(bar()).toBeTruthy();
+    expect(window.getComputedStyle(bar()!).display).not.toBe("none");
+
+    await enterWithF11();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    expect(window.getComputedStyle(bar()!).display).toBe("none");
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')!.click();
+    });
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(window.getComputedStyle(bar()!).display).not.toBe("none");
   });
 
   it("keeps Ctrl+Tab switching documents in full screen", async () => {

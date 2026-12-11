@@ -388,6 +388,32 @@ describe("MediaViewer player-ui", () => {
     expect(setSpy).not.toHaveBeenCalled();
   });
 
+  it("saves the position when the window goes away, before React can unmount", async () => {
+    const setSpy = vi.fn();
+    const services = makeFakeServices({
+      resume: { get: () => null, set: setSpy, clear: vi.fn() },
+    });
+
+    await renderPlayer({ services });
+    const video = container.querySelector('[data-testid="video"]') as HTMLVideoElement;
+    stubMediaElement(video, 120);
+    act(() => { video.dispatchEvent(new Event("loadedmetadata")); });
+
+    act(() => {
+      video.currentTime = 42;
+      video.dispatchEvent(new Event("timeupdate"));
+    });
+    setSpy.mockClear();
+
+    // A closing window tears the document down without running React cleanup: the page events must save.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(setSpy).toHaveBeenCalledWith("/videos/demo.mp4|1024", 42, 120);
+
+    setSpy.mockClear();
+    act(() => { window.dispatchEvent(new Event("beforeunload")); });
+    expect(setSpy).toHaveBeenCalledWith("/videos/demo.mp4|1024", 42, 120);
+  });
+
   it("hides controls and cursor (is-idle) after 3s while playing", async () => {
     vi.useFakeTimers();
     await renderPlayer();

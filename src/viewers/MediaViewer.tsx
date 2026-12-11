@@ -605,11 +605,20 @@ export default function MediaViewer({
   }, [paused, ended, services, rKey]);
 
   useEffect(() => {
-    return () => {
+    // React's unmount cleanup does not run when the window is torn down, so a fast close used to lose
+    // the position. Save on the page lifecycle events too, where the write still lands.
+    const save = () => {
       const { displayTime: t, totalDuration: d, ended: isEnded } = resumeStateRef.current;
       if (d > 0 && t > 0 && !isEnded) {
         services.resume.set(rKey, t, d);
       }
+    };
+    window.addEventListener("pagehide", save);
+    window.addEventListener("beforeunload", save);
+    return () => {
+      window.removeEventListener("pagehide", save);
+      window.removeEventListener("beforeunload", save);
+      save();
     };
   }, [services, rKey]);
 

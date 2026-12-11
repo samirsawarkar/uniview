@@ -23,6 +23,19 @@ function launch(args: string[] = ["."], env: Record<string, string> = {}) {
   });
 }
 
+/** The position the renderer has actually persisted, so a test can wait for the write instead of guessing. */
+function savedResumeTime(page: import("@playwright/test").Page): Promise<number> {
+  return page.evaluate(() => {
+    try {
+      const list: unknown = JSON.parse(localStorage.getItem("uniview.resume.v1") ?? "[]");
+      const entry = Array.isArray(list) ? list.find((e: { t?: unknown }) => e && typeof e.t === "number" && e.t > 0) : null;
+      return entry ? (entry as { t: number }).t : 0;
+    } catch {
+      return 0;
+    }
+  });
+}
+
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
   const app = await launch([".", join(FX, "deck.pptx"), join(FX, "tone.wav"), join(FX, "pixel.png")]);
   try {
@@ -290,8 +303,12 @@ test("shows resume toast after reopening a video from a saved mid-playback posit
 
       await page.keyboard.press("4");
       await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 5_000 }).toBeGreaterThanOrEqual(11);
+      // End on a pause so the player flushes its position, then wait until that position is really in the
+      // resume store. Closing on the strength of React's unmount cleanup was the flaky part.
+      const wasPaused = await video.evaluate((v: HTMLVideoElement) => v.paused);
       await page.keyboard.press("Space");
-      await page.keyboard.press("Space");
+      if (wasPaused) await page.keyboard.press("Space");
+      await expect.poll(() => savedResumeTime(page), { timeout: 20_000 }).toBeGreaterThanOrEqual(11);
     } finally {
       await app1.close();
     }

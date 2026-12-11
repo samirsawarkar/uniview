@@ -1356,6 +1356,12 @@ h5.vs-heading { font-size: 0.9rem; }
 }
 
 /* ------------------------------------------------------------- full screen */
+/* Full screen shows the file and nothing else: the agent conversation bar is app chrome, so it
+   leaves with the tab strip and comes back when full screen ends. */
+.app.is-fullscreen .agent-bar {
+  display: none;
+}
+
 /* Only the active viewer stays on screen; its toolbar overlays the content and slides away when idle. */
 .app.is-fullscreen .tab-panel:not([hidden]) .viewer > .toolbar {
   position: absolute;
