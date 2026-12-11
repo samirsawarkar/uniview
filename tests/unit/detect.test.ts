@@ -76,6 +76,24 @@ describe("detect by signature", () => {
     expect(code.kind).toBe("text");
     expect(code.language).toBe("typescript");
   });
+
+  it("splits camera .ts/.mts/.m2ts video from TypeScript sources by content", () => {
+    // 188-byte transport stream packets (plain TS).
+    const ts188 = new Uint8Array(400);
+    ts188[0] = ts188[188] = ts188[376] = 0x47;
+    // 192-byte packets with the sync byte at offset 4: what AVCHD/Blu-ray cameras write.
+    const m2ts = new Uint8Array(400);
+    m2ts[4] = m2ts[196] = m2ts[388] = 0x47;
+
+    for (const name of ["clip.ts", "clip.mts", "clip.m2ts"]) expect(detect(name, ts188).kind, name).toBe("video");
+    for (const name of ["clip.mts", "clip.m2ts"]) expect(detect(name, m2ts).kind, name).toBe("video");
+
+    for (const name of ["mod.mts", "mod.ts"]) {
+      const code = detect(name, text("export const x: number = 1;\n"));
+      expect(code.kind, name).toBe("text");
+      expect(code.language, name).toBe("typescript");
+    }
+  });
 });
 
 describe("detect ZIP containers", () => {
