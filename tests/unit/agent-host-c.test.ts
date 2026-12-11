@@ -8,7 +8,8 @@ import { HOST_LIMITS, BRIDGE_OPS } from "../../electron/lib/agent-host.mjs";
 describe("P17b-1c Finding B1: Disconnected session review tabs remain tracked until closed", () => {
   it("four sessions open 8 reviews each, disconnect, close all 32 tabs; fresh session's review succeeds and counters never negative or stuck", async () => {
     // Mutation: deleting review tab tracking on session disconnect so tabClosed returns early and leaks pendingTotal / global 32 quota
-    const t = await makeHost();
+    // In-memory decision store: 32 dismissals each fsync in the real store take seconds on a loaded I: drive; this test is about tab tracking.
+    const t = await makeHost({ store: { claims: new Set(), hasDecision: async () => false, save: async () => {} } });
     const sessions = [];
     const scopeIds: string[] = [];
 
