@@ -12,6 +12,7 @@ const agentSessionStateListeners = new Set();
 const openAgentsListeners = new Set();
 const openShareListeners = new Set();
 const themeListeners = new Set();
+const fullScreenListeners = new Set();
 
 const sessionSlotArg = process.argv.find((arg) => arg.startsWith("--uniview-session-slot="));
 const windowSession = {
@@ -73,6 +74,11 @@ ipcRenderer.on("view:share", () => {
 
 ipcRenderer.on("view:theme", (_e, theme) => {
   for (const cb of themeListeners) cb(theme);
+});
+
+ipcRenderer.on("uniview:full-screen-changed", (_e, on) => {
+  if (typeof on !== "boolean") return;
+  for (const cb of fullScreenListeners) cb(on);
 });
 
 contextBridge.exposeInMainWorld("uniview", {
@@ -210,6 +216,12 @@ contextBridge.exposeInMainWorld("uniview", {
     if (typeof cb !== "function") return () => {};
     themeListeners.add(cb);
     return () => themeListeners.delete(cb);
+  },
+  setFullScreen: (on) => ipcRenderer.invoke("uniview:set-full-screen", on === true),
+  onFullScreenChange: (cb) => {
+    if (typeof cb !== "function") return () => {};
+    fullScreenListeners.add(cb);
+    return () => fullScreenListeners.delete(cb);
   },
 
   // Review tab desktop IPC. Receipts are named by the grant token of a file the person opened, never by a

@@ -42,6 +42,23 @@ export function isNewWindowShortcut(input, platform = process.platform) {
 }
 
 /**
+ * Handler for uniview:set-full-screen. Only the sender's own window changes, and only for a boolean.
+ *
+ * @param {object} deps
+ * @param {{ fromWebContents?: (sender: unknown) => any }} deps.BrowserWindow
+ * @param {(event: unknown) => boolean} [deps.fromApp]
+ * @returns {(event: any, on: unknown) => void}
+ */
+export function createSetFullScreenHandler({ BrowserWindow, fromApp = () => false }) {
+  return (event, on) => {
+    if (!fromApp(event)) throw new Error("Request refused: unknown sender");
+    if (typeof on !== "boolean") return;
+    const target = BrowserWindow?.fromWebContents?.(event?.sender);
+    if (target) target.setFullScreen(on);
+  };
+}
+
+/**
  * Checks whether any live (non-destroyed) window remains among allWindows other than currentWindow.
  *
  * @param {Array<any>} allWindows - List of windows (e.g. from BrowserWindow.getAllWindows())

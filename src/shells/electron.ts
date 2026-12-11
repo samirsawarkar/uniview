@@ -142,6 +142,9 @@ export interface ElectronApi {
   onOpenAgents?(cb: () => void): () => void;
   onOpenShare?(cb: () => void): () => void;
   onTheme?(cb: (theme: string) => void): () => void;
+  /** Whole-window full screen on the window this page belongs to. */
+  setFullScreen?(on: boolean): Promise<void>;
+  onFullScreenChange?(cb: (on: boolean) => void): () => void;
   sendMessage?(args: { sessionId: string; text: string; documentPath?: string }): Promise<{ ok: boolean; error?: string }>;
   endSession?(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   onAgentMessage?(cb: (msg: { sessionId: string; text: string }) => void): () => void;
@@ -352,6 +355,10 @@ export function createElectronBridge(): ShellBridge {
       api().openDropped ? (await api().openDropped!(files)).map((f) => toSource(f)) : [],
     windowSession: api().windowSession ?? { id: "main", restore: true },
     onExternalOpen: (cb) => api().onOpenFiles((files) => cb(files.map((f) => toSource(f)))),
+    setFullScreen: api().setFullScreen ? (on) => api().setFullScreen!(on === true) : undefined,
+    onFullScreenChange: api().onFullScreenChange
+      ? (cb) => api().onFullScreenChange!((on) => cb(on === true))
+      : undefined,
     revealInFolder: (source) => {
       const token = tokens.get(source);
       if (token) api().reveal(token);

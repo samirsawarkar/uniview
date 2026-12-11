@@ -106,6 +106,10 @@ export interface ShellBridge {
   agents?: AgentsApi;
   /** Whether a camera can be used to scan pairing QR codes. */
   canScanQr?: boolean;
+  /** Enter or leave whole-app full screen: native window on desktop, the Fullscreen API elsewhere. */
+  setFullScreen?(on: boolean): Promise<void>;
+  /** Follow full-screen changes made outside the renderer (menu, OS shortcut, Alt+Up). */
+  onFullScreenChange?(cb: (on: boolean) => void): () => void;
 }
 
 export type RemoteTransport = (

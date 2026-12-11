@@ -135,6 +135,34 @@ test("Ctrl+N opens an independent window and closing it keeps the first window u
   }
 });
 
+test("F11 enters whole-window full screen, Ctrl+Tab still switches, and Esc restores", async () => {
+  const app = await launch([".", join(FX, "report.pdf"), join(FX, "charter.docx")]);
+  try {
+    const page = await app.firstWindow();
+    await expect(page.locator(".tab")).toHaveCount(2, { timeout: 20_000 });
+    const panel = page.locator(".tab-panel:not([hidden])");
+    await expect(panel.getByTestId("docx-body")).toContainText("UniView opens every file offline.");
+
+    await page.keyboard.press("F11");
+    await expect(page.locator(".chrome")).toHaveCount(0);
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen()), { timeout: 15_000 })
+      .toBe(true);
+
+    await page.keyboard.press("Control+Tab");
+    await expect(panel.getByLabel("Current page")).toHaveValue("1");
+    await expect(panel.locator(".textLayer")).toContainText("Hello from UniView");
+
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".chrome")).toBeVisible();
+    await expect
+      .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.isFullScreen()), { timeout: 15_000 })
+      .toBe(false);
+  } finally {
+    await app.close();
+  }
+});
+
 test("clicking Share with phone on Home opens the Sharing panel with turn-on and pair controls", async () => {
   const app = await launch();
   try {

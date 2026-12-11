@@ -26,6 +26,7 @@ import { setTheme, type Theme } from "./theme";
 import ReviewTab from "../viewers/ReviewTab";
 import { scopeIdOf, hasElectronApi, type AgentConnectStatusResult } from "../shells/electron";
 import { AgentBar, type AgentBarMessage } from "./AgentBar";
+import { useFullScreen } from "./fullscreen";
 
 const MAX_LINES_PER_SESSION = 200;
 
@@ -84,6 +85,7 @@ export function App() {
   const closedTabs = useRef<ClosedEntry[]>([]);
   const dragDepth = useRef(0);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
+  const fullScreen = useFullScreen(bridge);
   const sessionSlot = bridge.windowSession?.id ?? "main";
   const restoreSessionOnLaunch = bridge.windowSession?.restore ?? true;
 
@@ -245,7 +247,9 @@ export function App() {
     if (!next.length) next.push(homeTab());
     setTabs(next);
     if (id === activeId) setActiveId(next[Math.min(i, next.length - 1)]!.id);
-  }, [activeId, releaseTab, rememberClosed]);
+    // Full screen is for the file; closing the last one returns to the app.
+    if (fullScreen.active && next.every(isEmptyTab)) fullScreen.exit();
+  }, [activeId, releaseTab, rememberClosed, fullScreen.active, fullScreen.exit]);
 
   /** Chrome's Close others / Close to the right. The clicked tab is the one that stays. */
   const closeMany = useCallback((keepId: string, rightOnly: boolean) => {
@@ -590,6 +594,7 @@ export function App() {
         if (!next.length) next.push(homeTab());
         const idx = prev.indexOf(tab);
         if (tab.id === activeId) setActiveId(next[Math.min(idx, next.length - 1)]!.id);
+        if (fullScreen.active && next.every(isEmptyTab)) fullScreen.exit();
         return next;
       });
     });
@@ -599,7 +604,7 @@ export function App() {
       unsubReview?.();
       unsubClose?.();
     };
-  }, [activeId]);
+  }, [activeId, fullScreen.active, fullScreen.exit]);
 
   // Agent subscriptions for message, session state, and View > Agents (subscribed once)
   useEffect(() => {
@@ -865,36 +870,39 @@ export function App() {
   };
 
   return (
-    <div className="app">
-      <header className="chrome">
-        <TabStrip
-          tabs={stripTabs}
-          activeId={activeId}
-          onActivate={setActiveId}
-          onClose={closeTab}
-          onCloseOthers={(id) => closeMany(id, false)}
-          onCloseRight={(id) => closeMany(id, true)}
-          onDuplicate={duplicateTab}
-          onCopyPath={copyPath}
-          onReveal={bridge.revealInFolder ? revealTab : undefined}
-          onReorder={(fromId, insertIndex) => setTabs((prev) => moveTab(prev, fromId, insertIndex))}
-          onNew={newTab}
-          onOpen={pick}
-        />
-        {showOmnibox && (
-          <Omnibox
-            active={active}
-            tabs={tabs}
-            recents={recents}
-            onPick={pick}
-            onSwitch={(id) => { setActiveId(id); setShowOmnibox(false); }}
-            onOpenRecent={(r) => { void reopenRecent(r); setShowOmnibox(false); }}
-            onReveal={active.source && bridge.revealInFolder ? () => bridge.revealInFolder!(active.source!) : undefined}
-            onHome={() => { goHome(); setShowOmnibox(false); }}
+    <div className={`app${fullScreen.active ? " is-fullscreen" : ""}${fullScreen.active && fullScreen.idle ? " is-idle" : ""}`}>
+      {!fullScreen.active && (
+        <header className="chrome">
+          <TabStrip
+            tabs={stripTabs}
+            activeId={activeId}
+            onActivate={setActiveId}
+            onClose={closeTab}
+            onCloseOthers={(id) => closeMany(id, false)}
+            onCloseRight={(id) => closeMany(id, true)}
+            onDuplicate={duplicateTab}
+            onCopyPath={copyPath}
+            onReveal={bridge.revealInFolder ? revealTab : undefined}
+            onReorder={(fromId, insertIndex) => setTabs((prev) => moveTab(prev, fromId, insertIndex))}
+            onNew={newTab}
+            onOpen={pick}
+            onFullScreen={fullScreen.toggle}
           />
-        )}
-      </header>
-      {notice && (
+          {showOmnibox && (
+            <Omnibox
+              active={active}
+              tabs={tabs}
+              recents={recents}
+              onPick={pick}
+              onSwitch={(id) => { setActiveId(id); setShowOmnibox(false); }}
+              onOpenRecent={(r) => { void reopenRecent(r); setShowOmnibox(false); }}
+              onReveal={active.source && bridge.revealInFolder ? () => bridge.revealInFolder!(active.source!) : undefined}
+              onHome={() => { goHome(); setShowOmnibox(false); }}
+            />
+          )}
+        </header>
+      )}
+      {!fullScreen.active && notice && (
         <div className="banner warn" role="alert">
           {notice}
           <button className="link" onClick={() => setNotice(null)}>Dismiss</button>
@@ -992,9 +1000,27 @@ export function App() {
           }}
         />
       )}
-      {dragging && (
+      {dragging && !fullScreen.active && (
         <div className="drop-overlay" aria-hidden>
           <div className="drop-card">Drop files to open them</div>
+        </div>
+      )}
+      {fullScreen.active && fullScreen.hint && (
+        <div className="fullscreen-hint" role="status">
+          Press F11 or Esc to exit full screen
+        </div>
+      )}
+      {fullScreen.active && (
+        <div className="fullscreen-edge">
+          <button
+            type="button"
+            className="fullscreen-exit"
+            aria-label="Exit full screen"
+            title="Exit full screen (Esc)"
+            onClick={fullScreen.exit}
+          >
+            Exit full screen
+          </button>
         </div>
       )}
     </div>

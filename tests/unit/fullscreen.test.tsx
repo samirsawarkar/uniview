@@ -1,0 +1,265 @@
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../../src/ui/App";
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+let externalOpenCb: ((files: any[]) => void) | null = null;
+let fullScreenCb: ((on: boolean) => void) | null = null;
+let sourceSeq = 0;
+
+function makeSource(name: string) {
+  sourceSeq += 1;
+  return {
+    id: `src-${sourceSeq}`,
+    name,
+    path: `C:\\docs\\${name}`,
+    size: 10,
+    readAll: vi.fn(async () => new ArrayBuffer(0)),
+    readRange: vi.fn(async () => new ArrayBuffer(0)),
+    url: vi.fn(async () => `blob:${name}`),
+    release: vi.fn(),
+  };
+}
+
+const mockBridge = {
+  kind: "electron" as const,
+  pickFiles: vi.fn(async () => [] as any[]),
+  onExternalOpen: vi.fn((cb: (files: any[]) => void) => {
+    externalOpenCb = cb;
+    return () => {
+      externalOpenCb = null;
+    };
+  }),
+  setFullScreen: vi.fn(async () => {}),
+  onFullScreenChange: vi.fn((cb: (on: boolean) => void) => {
+    fullScreenCb = cb;
+    return () => {
+      fullScreenCb = null;
+    };
+  }),
+};
+
+vi.mock("../../src/shells", () => ({
+  getBridge: () => mockBridge,
+}));
+
+vi.mock("../../src/ui/TabView", () => ({
+  TabView: ({ source }: { source: { name: string } }) => (
+    <div data-testid="tab-view">
+      {source.name}
+      <div className="viewer">
+        <div className="toolbar" role="toolbar">
+          <button type="button" data-testid="toolbar-button">{source.name} control</button>
+        </div>
+      </div>
+    </div>
+  ),
+}));
+
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+
+const flush = () =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+describe("app-wide full screen", () => {
+  let container: HTMLDivElement;
+  let root: Root | null = null;
+
+  const app = () => container.querySelector(".app") as HTMLElement;
+  const viewerText = () =>
+    container.querySelector(".tab-panel:not([hidden]) [data-testid=tab-view]")?.textContent ?? "";
+  const enterWithF11 = async () =>
+    act(async () => {
+      press("F11");
+    });
+  const pressEsc = async () => {
+    await act(async () => {
+      press("Escape");
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    externalOpenCb = null;
+    fullScreenCb = null;
+    vi.clearAllMocks();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    if (root) {
+      act(() => root?.unmount());
+      root = null;
+    }
+    container.remove();
+    delete (document as any).fullscreenElement;
+    document.querySelectorAll(".modal-backdrop, .uv-find-bar").forEach((el) => el.remove());
+    vi.useRealTimers();
+  });
+
+  async function renderApp() {
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<App />);
+      await Promise.resolve();
+    });
+  }
+
+  async function openFiles(...files: any[]) {
+    expect(externalOpenCb).toBeTruthy();
+    await act(async () => {
+      externalOpenCb!(files);
+      await Promise.resolve();
+    });
+  }
+
+  it("F11 enters full screen, hides the tab strip and app header, and shows the hint", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    expect(container.querySelector(".chrome")).toBeTruthy();
+
+    await enterWithF11();
+
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    expect(container.querySelector(".chrome")).toBeNull();
+    expect(container.querySelector(".top-open")).toBeNull();
+    expect(container.querySelector(".tab-new")).toBeNull();
+    expect(mockBridge.setFullScreen).toHaveBeenCalledWith(true);
+    expect(container.querySelector(".fullscreen-hint")?.textContent).toContain("Press F11 or Esc to exit full screen");
+    expect(viewerText()).toContain("a.txt");
+  });
+
+  it("the Full screen button next to Open toggles the mode, and the edge button exits", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Full screen"]')!.click();
+    });
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    expect(mockBridge.setFullScreen).toHaveBeenCalledWith(true);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Exit full screen"]')!.click();
+    });
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(mockBridge.setFullScreen).toHaveBeenLastCalledWith(false);
+    expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+
+  it("Esc exits unless a dialog, find bar or the player's own full screen takes it first", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+
+    const dialog = document.createElement("div");
+    dialog.className = "modal-backdrop";
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    dialog.remove();
+
+    const findBar = document.createElement("div");
+    findBar.className = "uv-find-bar";
+    document.body.appendChild(findBar);
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    findBar.remove();
+
+    const stage = document.createElement("div");
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => stage });
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    delete (document as any).fullscreenElement;
+    stage.remove();
+
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+
+  it("shows the hint for 3 seconds", async () => {
+    vi.useFakeTimers();
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+    expect(container.querySelector(".fullscreen-hint")).toBeTruthy();
+
+    act(() => vi.advanceTimersByTime(2999));
+    expect(container.querySelector(".fullscreen-hint")).toBeTruthy();
+    act(() => vi.advanceTimersByTime(1));
+    expect(container.querySelector(".fullscreen-hint")).toBeNull();
+  });
+
+  it("hides viewer toolbars after 2.5 s without mouse movement and brings them back on mousemove and focus", async () => {
+    vi.useFakeTimers();
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+    const toolbarButton = container.querySelector<HTMLButtonElement>('[data-testid="toolbar-button"]')!;
+    expect(app().classList.contains("is-idle")).toBe(false);
+
+    act(() => vi.advanceTimersByTime(2499));
+    expect(app().classList.contains("is-idle")).toBe(false);
+    act(() => vi.advanceTimersByTime(1));
+    expect(app().classList.contains("is-idle")).toBe(true);
+
+    act(() => {
+      window.dispatchEvent(new MouseEvent("mousemove"));
+    });
+    expect(app().classList.contains("is-idle")).toBe(false);
+
+    act(() => vi.advanceTimersByTime(2500));
+    expect(app().classList.contains("is-idle")).toBe(true);
+    act(() => {
+      toolbarButton.focus();
+    });
+    expect(app().classList.contains("is-idle")).toBe(false);
+  });
+
+  it("keeps Ctrl+Tab switching documents in full screen", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"), makeSource("b.txt"));
+    expect(viewerText()).toContain("b.txt");
+
+    await enterWithF11();
+    await act(async () => {
+      press("Tab", { ctrlKey: true });
+    });
+    expect(viewerText()).toContain("a.txt");
+  });
+
+  it("leaves full screen when the last tab is closed", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+
+    await act(async () => {
+      press("w", { ctrlKey: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+
+  it("follows the main process leave-full-screen event", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"));
+    await enterWithF11();
+    expect(fullScreenCb).toBeTruthy();
+
+    await act(async () => {
+      fullScreenCb!(false);
+    });
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+});

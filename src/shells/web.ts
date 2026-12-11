@@ -43,6 +43,22 @@ export function createWebBridge(kind: "web" | "capacitor" = "web"): ShellBridge 
   return {
     kind,
     pickFiles: pickWithInput,
+    setFullScreen: async (on) => {
+      try {
+        if (on) {
+          if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.();
+        } else if (document.fullscreenElement === document.documentElement) {
+          await document.exitFullscreen?.();
+        }
+      } catch {
+        // No Fullscreen API (or it was refused): the UI still hides, which is the documented fallback.
+      }
+    },
+    onFullScreenChange(cb) {
+      const handler = () => cb(document.fullscreenElement === document.documentElement);
+      document.addEventListener("fullscreenchange", handler);
+      return () => document.removeEventListener("fullscreenchange", handler);
+    },
     onExternalOpen(cb) {
       listeners.add(cb);
       for (const files of queued.splice(0)) cb(files);
