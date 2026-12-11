@@ -6,7 +6,9 @@ const EXPECTED_EXTENSIONS = [
   "pdf", "docx", "docm", "dotx", "xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv",
   "pptx", "pptm", "ppsx", "potx", "epub", "md", "markdown", "png", "jpg", "jpeg",
   "gif", "webp", "bmp", "svg", "tif", "tiff", "avif", "ico", "mp4", "m4v", "mov",
-  "webm", "mkv", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "zip",
+  "webm", "mkv", "ogv", "mpeg", "mpg", "avi", "wmv", "flv", "3gp", "3g2", "m2ts", "mts",
+  "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac",
+  "wave", "oga", "weba", "wma", "aiff", "aif", "mid", "midi", "amr", "zip",
   "cbz", "json", "txt", "log", "ttf", "otf", "woff", "woff2",
 ];
 
@@ -62,7 +64,7 @@ describe("installer: Windows file associations in build/installer.nsh", () => {
       uninstalledProgIds.add(m[1]!.toLowerCase());
     }
 
-    expect(EXPECTED_EXTENSIONS.length).toBe(51);
+    expect(EXPECTED_EXTENSIONS.length).toBe(69);
 
     for (const ext of EXPECTED_EXTENSIONS) {
       expect(
