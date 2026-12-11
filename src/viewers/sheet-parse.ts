@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import { CorruptFileError } from "../core/errors";
-import { assertZipWithinBudget, decodeText } from "../core/zip";
+import { ZipPackage, assertZipWithinBudget, decodeText, resolvePath } from "../core/zip";
+import { DEFAULT_ROW_H, KIND_CENTERED, KIND_DATE, KIND_NUMBER } from "./sheet/model";
 
 export const DEFAULT_COL_W = 110;
 export const MAX_GRID_SLOTS = 500_000;
@@ -22,6 +23,14 @@ export interface ParsedSheet {
   colWidths: number[];
   cells: string[][];
   merges: SheetMerge[];
+  /** Formula text (without the leading "="), one row per sheet row; rows without formulas are omitted. */
+  formulas?: (string[] | undefined)[];
+  /** Flat rows × cols kinds: KIND_TEXT, KIND_NUMBER, KIND_DATE or KIND_CENTERED. */
+  kinds?: Uint8Array;
+  /** Flat rows × cols numeric values; NaN where the cell is not a plain number. */
+  numbers?: Float64Array;
+  rowHeights?: number[];
+  freeze?: { rows: number; cols: number };
   totalRows?: number;
   totalCols?: number;
   truncated?: boolean;
@@ -46,6 +55,78 @@ function formatCell(cell: XLSX.CellObject | undefined): string {
   return cell.v instanceof Date ? cell.v.toLocaleString() : String(cell.v);
 }
 
+function xmlAttr(tag: string, name: string): string | undefined {
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*"([^"]*)"`, "i").exec(tag);
+  return m?.[1];
+}
+
+function xmlUnescape(text: string): string {
+  return text.replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|apos);/gi, (entity, code: string) => {
+    if (code[0] === "#") {
+      const n = code[1]?.toLowerCase() === "x" ? Number.parseInt(code.slice(2), 16) : Number.parseInt(code.slice(1), 10);
+      return Number.isFinite(n) ? String.fromCodePoint(n) : entity;
+    }
+    const map: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+    return map[code.toLowerCase()] ?? entity;
+  });
+}
+
+/**
+ * First `<pane ...>` tag in a worksheet XML. `[^<>]*` makes the scan linear on
+ * hostile input such as `"<pane".repeat(200_000)`; `[^>]*` backtracks there.
+ */
+export function findPaneTag(xml: string): string | undefined {
+  return /<(?:[\w.-]+:)?pane\b[^<>]*>/i.exec(xml)?.[0];
+}
+
+/**
+ * SheetJS CE does not surface <pane>, so read each OOXML worksheet part's first
+ * frozen pane. Tags may carry a namespace prefix (e.g. <x:pane>), so match any
+ * prefix instead of pre-filtering on literal ASCII tag names.
+ */
+function readFreezePanes(
+  bytes: Uint8Array,
+  sheetNames: string[],
+): Map<string, { rows: number; cols: number }> | undefined {
+  try {
+    const pkg = new ZipPackage(bytes);
+    const workbook = pkg.text("xl/workbook.xml");
+    const rels = pkg.text("xl/_rels/workbook.xml.rels");
+    if (!workbook || !rels) return undefined;
+
+    const targets = new Map<string, string>();
+    for (const tag of rels.match(/<(?:[\w.-]+:)?Relationship\b[^>]*>/g) ?? []) {
+      const id = xmlAttr(tag, "Id");
+      const target = xmlAttr(tag, "Target");
+      if (id && target && xmlAttr(tag, "TargetMode") !== "External") targets.set(id, resolvePath("xl/workbook.xml", target));
+    }
+
+    const freeze = new Map<string, { rows: number; cols: number }>();
+    for (const tag of workbook.match(/<(?:[\w.-]+:)?sheet\b[^>]*>/g) ?? []) {
+      const rawName = xmlAttr(tag, "name");
+      const relId = xmlAttr(tag, "r:id") ?? xmlAttr(tag, "id");
+      if (!rawName || !relId) continue;
+      const name = xmlUnescape(rawName);
+      if (!sheetNames.includes(name)) continue;
+      const part = targets.get(relId);
+      if (!part || !part.toLowerCase().endsWith(".xml")) continue;
+      const xmlBytes = pkg.bytesOf(part);
+      if (!xmlBytes) continue;
+      const pane = findPaneTag(decodeText(xmlBytes));
+      if (!pane) continue;
+      const state = xmlAttr(pane, "state") ?? "";
+      if (!/^frozen/i.test(state)) continue;
+      const rows = Math.max(0, Math.min(MAX_PARSE_ROWS, Math.floor(Number(xmlAttr(pane, "ySplit") ?? 0) || 0)));
+      const cols = Math.max(0, Math.min(MAX_GRID_COLS, Math.floor(Number(xmlAttr(pane, "xSplit") ?? 0) || 0)));
+      if (rows > 0 || cols > 0) freeze.set(name, { rows, cols });
+    }
+    return freeze.size ? freeze : undefined;
+  } catch {
+    // Freeze panes are a convenience; never fail the whole workbook because of them.
+    return undefined;
+  }
+}
+
 interface SheetPlan {
   name: string;
   ws: XLSX.WorkSheet | undefined;
@@ -53,6 +134,7 @@ interface SheetPlan {
   rows: number;
   cols: number;
   merges: SheetMerge[];
+  freeze?: { rows: number; cols: number };
   totalRows?: number;
   totalCols?: number;
   truncated?: boolean;
@@ -100,6 +182,8 @@ export function parseSpreadsheet(
     if (err instanceof CorruptFileError) throw err;
     throw new CorruptFileError(`This spreadsheet could not be read: ${(err as Error).message}`);
   }
+
+  const freezes = isText ? undefined : readFreezePanes(new Uint8Array(buf), wb.SheetNames);
 
   // Pre-flight validation & budget check across all sheets before any cells array is allocated.
   const plans: SheetPlan[] = [];
@@ -230,7 +314,7 @@ export function parseSpreadsheet(
           for (let c = range.s.c; c <= maxC && c < denseRow.length; c++) {
             const cell = denseRow[c];
             if (!cell) continue;
-            totalTextUnits += formatCell(cell).length;
+            totalTextUnits += formatCell(cell).length + (cell.f?.length ?? 0);
             if (totalTextUnits > MAX_OUTPUT_CHARS) {
               throw new CorruptFileError(
                 `Spreadsheet text content exceeds output budget (${MAX_OUTPUT_CHARS.toLocaleString()} UTF-16 code units).`
@@ -251,7 +335,7 @@ export function parseSpreadsheet(
           }
           const cell = ws[key] as XLSX.CellObject | undefined;
           if (!cell) continue;
-          totalTextUnits += formatCell(cell).length;
+          totalTextUnits += formatCell(cell).length + (cell.f?.length ?? 0);
           if (totalTextUnits > MAX_OUTPUT_CHARS) {
             throw new CorruptFileError(
               `Spreadsheet text content exceeds output budget (${MAX_OUTPUT_CHARS.toLocaleString()} UTF-16 code units).`
@@ -301,12 +385,25 @@ export function parseSpreadsheet(
       }
     }
 
-    plans.push({ name, ws, range, rows: keptRows, cols: keptCols, merges, totalRows, totalCols, truncated: isTruncated, rowsTruncated: rowsDropped || undefined });
+    plans.push({
+      name,
+      ws,
+      range,
+      rows: keptRows,
+      cols: keptCols,
+      merges,
+      freeze: freezes?.get(name),
+      totalRows,
+      totalCols,
+      truncated: isTruncated,
+      rowsTruncated: rowsDropped || undefined,
+    });
   }
 
-  return plans.map(({ name, ws, range, rows, cols, merges, totalRows, totalCols, truncated, rowsTruncated }) => {
+  return plans.map(({ name, ws, range, rows, cols, merges, freeze, totalRows, totalCols, truncated, rowsTruncated }) => {
     if (!ws) {
       const emptySheet: ParsedSheet = { name, rows: 0, cols: 0, colWidths: [], cells: [], merges: [] };
+      if (freeze) emptySheet.freeze = freeze;
       if (totalRows !== undefined) emptySheet.totalRows = totalRows;
       if (totalCols !== undefined) emptySheet.totalCols = totalCols;
       if (truncated) emptySheet.truncated = true;
@@ -325,16 +422,62 @@ export function parseSpreadsheet(
     }
 
     const cells: string[][] = [];
+    const formulas: (string[] | undefined)[] = [];
+    let kinds: Uint8Array | undefined;
+    let numbers: Float64Array | undefined;
     for (let r = 0; r < rows; r++) {
       const row: string[] = [];
       const rr = r + range.s.r;
       const denseRow = dense ? dense[rr] : undefined;
+      let formulaRow: string[] | undefined;
       for (let c = 0; c < cols; c++) {
         const cc = c + range.s.c;
         const cell = denseRow ? denseRow[cc] : (dense ? undefined : ws[XLSX.utils.encode_cell({ r: rr, c: cc })]);
         row.push(formatCell(cell));
+        if (!cell) continue;
+        const index = r * cols + c;
+        if (cell.t === "n") {
+          kinds ??= new Uint8Array(rows * cols);
+          kinds[index] = KIND_NUMBER;
+          if (typeof cell.v === "number" && Number.isFinite(cell.v)) {
+            numbers ??= new Float64Array(rows * cols).fill(NaN);
+            numbers[index] = cell.v;
+          }
+        } else if (cell.t === "d") {
+          kinds ??= new Uint8Array(rows * cols);
+          kinds[index] = KIND_DATE;
+        } else if (cell.t === "b" || cell.t === "e") {
+          kinds ??= new Uint8Array(rows * cols);
+          kinds[index] = KIND_CENTERED;
+        }
+        if (cell.f) {
+          formulaRow ??= [];
+          formulaRow[c] = cell.f;
+        }
       }
       cells.push(row);
+      if (formulaRow) formulas[r] = formulaRow;
+    }
+
+    let rowHeights: number[] | undefined;
+    const rowInfo = ws["!rows"];
+    if (rowInfo?.length) {
+      const heights: number[] = new Array(rows);
+      let sawHeight = false;
+      for (let r = 0; r < rows; r++) {
+        const info = rowInfo[r + range.s.r];
+        let h = DEFAULT_ROW_H;
+        const raw = info?.hpx ?? (info?.hpt !== undefined ? (info.hpt * 96) / 72 : undefined);
+        if (info?.hidden) {
+          h = 0;
+          sawHeight = true;
+        } else if (raw !== undefined && Number.isFinite(raw)) {
+          h = Math.round(raw);
+          sawHeight = true;
+        }
+        heights[r] = Math.max(0, Math.min(400, h));
+      }
+      if (sawHeight) rowHeights = heights;
     }
 
     const parsed: ParsedSheet = {
@@ -345,6 +488,11 @@ export function parseSpreadsheet(
       cells,
       merges,
     };
+    if (formulas.length) parsed.formulas = formulas;
+    if (kinds) parsed.kinds = kinds;
+    if (numbers) parsed.numbers = numbers;
+    if (rowHeights) parsed.rowHeights = rowHeights;
+    if (freeze) parsed.freeze = freeze;
     if (totalRows !== undefined) parsed.totalRows = totalRows;
     if (totalCols !== undefined) parsed.totalCols = totalCols;
     if (truncated) parsed.truncated = true;

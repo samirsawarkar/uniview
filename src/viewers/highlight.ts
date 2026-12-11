@@ -53,11 +53,29 @@ for (const [name, lang] of Object.entries(LANGS)) hljs.registerLanguage(name, la
 /** Most characters highlighted per page; above this the text renders plain to stay responsive. */
 export const HIGHLIGHT_LIMIT = 400_000;
 
+export function canHighlight(code: string, language?: string): boolean {
+  return !!language && code.length <= HIGHLIGHT_LIMIT && hljs.getLanguage(language) !== undefined;
+}
+
 export function highlight(code: string, language?: string): string | null {
-  if (!language || !hljs.getLanguage(language) || code.length > HIGHLIGHT_LIMIT) return null;
+  if (!language || !canHighlight(code, language)) return null;
   try {
     return hljs.highlight(code, { language, ignoreIllegals: true }).value;
   } catch {
     return null;
   }
+}
+
+// Per-line results are reused while scrolling; a few thousand entries stay small.
+const lineCache = new Map<string, string | null>();
+
+/** Highlight one visible line; null means render it as plain text. */
+export function highlightLine(code: string, language?: string): string | null {
+  if (!language || !hljs.getLanguage(language) || code.length > HIGHLIGHT_LIMIT) return null;
+  const key = `${language}\u0000${code}`;
+  if (lineCache.has(key)) return lineCache.get(key) ?? null;
+  const result = highlight(code, language);
+  if (lineCache.size >= 2000) lineCache.clear();
+  lineCache.set(key, result);
+  return result;
 }

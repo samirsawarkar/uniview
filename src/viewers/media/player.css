@@ -525,3 +525,167 @@
     animation: none;
   }
 }
+
+.ytp-btn[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+/* Now-playing card for audio files */
+.ytp-audio-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 90%;
+  text-align: center;
+}
+
+.ytp-audio-artist,
+.ytp-audio-album {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ytp-audio-artist {
+  font-size: 14px;
+  color: var(--fg);
+}
+
+.ytp-audio-album {
+  font-size: 12px;
+  color: var(--fg-2);
+}
+
+/* Folder playlist panel (audio and video) */
+.uv-playlist {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 70px;
+  width: min(300px, 72%);
+  display: flex;
+  flex-direction: column;
+  background: rgba(22, 22, 24, 0.96);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  font-size: 13px;
+  overflow: hidden;
+  z-index: 19;
+}
+
+.uv-playlist-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.uv-playlist-title {
+  margin-right: auto;
+  font-weight: 600;
+}
+
+.uv-repeat,
+.uv-shuffle {
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.uv-shuffle[aria-pressed="true"],
+.uv-repeat:focus-visible,
+.uv-shuffle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.uv-shuffle[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.uv-playlist-list {
+  flex: 1;
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+}
+
+.uv-playlist-item {
+  width: 100%;
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px;
+  background: transparent;
+  color: inherit;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.uv-playlist-item:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.uv-playlist-item.is-current {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 2px 0 0 var(--accent);
+  font-weight: 600;
+}
+
+.uv-playlist-index {
+  min-width: 1.6em;
+  color: rgba(255, 255, 255, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
+.uv-playlist-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Live stats overlay */
+.uv-stats-list {
+  display: grid;
+  grid-template-columns: minmax(110px, 34%) 1fr;
+  gap: 2px 12px;
+  margin: 0 0 14px;
+  font-size: 13px;
+}
+
+.uv-stats-row {
+  display: contents;
+}
+
+.uv-stats-list dt {
+  color: var(--fg-2);
+}
+
+.uv-stats-list dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.uv-stats-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.uv-stats-actions .ytp-secondary-btn {
+  background: var(--bg-2);
+  color: var(--fg);
+  border: 1px solid var(--line);
+}
