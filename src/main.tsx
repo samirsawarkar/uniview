@@ -1,10 +1,12 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./ui/App";
+import { blockBrowserZoom } from "./ui/browser-zoom-guard";
 import { applyTheme, getTheme } from "./ui/theme";
 import "./ui/app.css";
 
 applyTheme(getTheme());
+blockBrowserZoom();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

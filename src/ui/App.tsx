@@ -4,8 +4,15 @@ import { blobSource } from "../shells/sources";
 import { getBridge } from "../shells";
 import { formatBytes } from "../core/errors";
 import { TabView } from "./TabView";
-import { badgeFor, KindBadge } from "./badges";
-import { loadRecents, rememberRecent, forgetRecent, type Recent } from "./recents";
+import { FileIcon } from "./badges";
+import { loadRecents, rememberRecent, forgetRecent, updateRecentIcon, type Recent } from "./recents";
+import { captureRecentThumb, RecentThumb } from "./recent-thumbs";
+import { TabStrip, type StripTab } from "./tabs/TabStrip";
+import { moveTab } from "./tabs/tab-order";
+import { dayBucket, relativeTime } from "./tabs/relative-time";
+import { loadPinned, recentPinKey, savePinned } from "./tabs/pinned";
+import { loadSession, saveSession, mergeSessionSlot, type SavedTab, type SavedSession } from "./session";
+import "./app-shell.css";
 import { SharingPanel } from "./remote/SharingPanel";
 import { AgentsPanel } from "./AgentsPanel";
 import { PairDialog } from "./remote/PairDialog";
@@ -33,9 +40,21 @@ interface Tab {
   agentReview?: any;
   agentSupplied?: boolean;
   sessionId?: string;
+  /** A tab restored from the last session that has not been loaded yet; it loads when first activated. */
+  restore?: SavedTab;
+  /** This tab came from the saved session, so an external open of the same file reuses it. */
+  restoredFromSession?: boolean;
 }
 
+/** Ctrl+Shift+T keeps the 10 most recently closed tabs. */
+type ClosedEntry =
+  | { kind: "page"; page: Page }
+  | { kind: "reopen"; reopen: () => Promise<FileSource>; name: string };
+
 const homeTab = (): Tab => ({ id: `home-${Math.random().toString(36).slice(2)}`, source: null });
+
+/** A tab that shows Home: no file, no page, and not a saved tab still waiting to load. */
+const isEmptyTab = (t: Tab) => !t.source && !t.page && !t.restore;
 
 declare global {
   interface Window {
@@ -59,10 +78,28 @@ export function App() {
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
   const [errorsBySession, setErrorsBySession] = useState<Record<string, string | null>>({});
   const [showOmnibox, setShowOmnibox] = useState(false);
+  const [missingPaths, setMissingPaths] = useState<Set<string>>(() => new Set());
+  const [sessionRestored, setSessionRestored] = useState(false);
+  const restoreStarted = useRef(false);
+  const closedTabs = useRef<ClosedEntry[]>([]);
   const dragDepth = useRef(0);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
+  const sessionSlot = bridge.windowSession?.id ?? "main";
+  const restoreSessionOnLaunch = bridge.windowSession?.restore ?? true;
 
-  const openFiles = useCallback((files: FileSource[], replaceHome = true) => {
+  /** A listed media sibling joins the session record only when main confirms the user opened it; listing a
+   * folder's media never records anything by itself. */
+  const recordRestorable = useCallback((f: FileSource) => {
+    if (f.restoreId || !f.sibling || !bridge.openToken) return;
+    void bridge.openToken(f).then((id) => {
+      if (!id) return;
+      f.restoreId = id;
+      f.sibling = false;
+      setTabs((prev) => prev.map((t) => (t.source === f ? { ...t, source: f } : t)));
+    }).catch(() => {});
+  }, [bridge]);
+
+  const openFiles = useCallback((files: FileSource[], replaceHome = true, forceNew = false) => {
     if (!files.length) return;
     const current = tabsRef.current;
     const next = [...current];
@@ -75,10 +112,13 @@ export function App() {
     for (const f of files) {
       const sessionId = (f as any).sessionId;
       const fPath = f.path;
-      // Only reload in place for agent opens (has sessionId); compare case-insensitively like Windows.
+      // Agent opens reload in place by path; a file the session is already waiting to restore (same opaque
+      // restore id) is that tab, not a second copy. Compare paths case-insensitively like Windows.
       const existingIdx = sessionId && fPath
         ? next.findIndex((t) => t.source?.path && norm(t.source.path) === norm(fPath))
-        : -1;
+        : f.restoreId && !forceNew
+          ? next.findIndex((t) => t.restore?.id === f.restoreId || (t.restoredFromSession && t.source?.restoreId === f.restoreId))
+          : -1;
       if (existingIdx >= 0) {
         const oldTab = next[existingIdx]!;
         if (oldTab.source) toRelease.push(oldTab.source);
@@ -91,6 +131,7 @@ export function App() {
           detection: keepDetection ? oldTab.detection : undefined,
           scopeId: (f as any).scopeId ?? scopeIdOf(f),
           sessionId,
+          restore: undefined,
         };
         focusedId = oldTab.id;
       } else {
@@ -106,7 +147,7 @@ export function App() {
     if (created.length > 0) {
       const idx = next.findIndex((t) => t.id === activeId);
       // Opening from the home tab replaces it, like typing a URL into Chrome's new tab page.
-      if (replaceHome && idx >= 0 && next[idx]!.source === null) next.splice(idx, 1, ...created);
+      if (replaceHome && idx >= 0 && isEmptyTab(next[idx]!)) next.splice(idx, 1, ...created);
       else next.splice(idx + 1, 0, ...created);
       focusedId = created[created.length - 1]!.id;
     }
@@ -123,31 +164,106 @@ export function App() {
     else if (next.length > 0) setActiveId(next[next.length - 1]!.id);
 
     for (const f of files) {
+      recordRestorable(f);
       if (f.remote) {
         setRecents(rememberRecent({ name: f.name, size: f.size, remote: f.remote }));
       } else {
-        setRecents(rememberRecent({ name: f.name, path: f.path, size: f.size }));
+        setRecents(rememberRecent({ name: f.name, path: f.path, size: f.size, restoreId: f.restoreId }));
+        if (f.path && bridge.fileIcon) {
+          const targetPath = f.path;
+          void bridge.fileIcon(f, "normal").then((blob) => {
+            if (!blob || typeof FileReader === "undefined") return;
+            const reader = new FileReader();
+            reader.onload = () => {
+              if (typeof reader.result === "string") {
+                setRecents(updateRecentIcon(targetPath, reader.result));
+              }
+            };
+            reader.readAsDataURL(blob);
+          }).catch(() => {});
+        }
       }
     }
-  }, [activeId]);
+  }, [activeId, bridge, recordRestorable]);
+
+  const replaceTabSource = useCallback((tabId: string, file: FileSource) => {
+    const oldSource = tabsRef.current.find((t) => t.id === tabId)?.source;
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              source: file,
+              detection: undefined,
+              scopeId: (file as any).scopeId ?? scopeIdOf(file),
+              sessionId: (file as any).sessionId,
+            }
+          : t
+      )
+    );
+    if (oldSource && oldSource !== file) {
+      try {
+        oldSource.release();
+      } catch {}
+    }
+    recordRestorable(file);
+    if (file.remote) {
+      setRecents(rememberRecent({ name: file.name, size: file.size, remote: file.remote }));
+    } else {
+      setRecents(rememberRecent({ name: file.name, path: file.path, size: file.size, restoreId: file.restoreId }));
+    }
+  }, [recordRestorable]);
+
+  const releaseTab = useCallback((tab: Tab) => {
+    try {
+      tab.source?.release();
+    } catch {}
+    if (tab.scopeId && hasElectronApi()) {
+      try {
+        (window as any).uniview?.tabClosed?.(tab.scopeId);
+      } catch {}
+    }
+  }, []);
+
+  const rememberClosed = useCallback((tab: Tab) => {
+    let entry: ClosedEntry | null = null;
+    if (tab.page) entry = { kind: "page", page: tab.page };
+    // Reopen through the shell so the file keeps its restore id (and agent files their scope).
+    else if (tab.source && !tab.source.remote && tab.source.reopen) entry = { kind: "reopen", reopen: tab.source.reopen, name: tab.source.name };
+    if (!entry) return;
+    closedTabs.current = [entry, ...closedTabs.current].slice(0, 10);
+  }, []);
 
   const closeTab = useCallback((id: string) => {
-    setTabs((prev) => {
-      const i = prev.findIndex((t) => t.id === id);
-      if (i < 0) return prev;
-      const tab = prev[i]!;
-      tab.source?.release();
-      if (tab.scopeId && hasElectronApi()) {
-        try {
-          (window as any).uniview?.tabClosed?.(tab.scopeId);
-        } catch {}
-      }
-      const next = prev.filter((t) => t.id !== id);
-      if (!next.length) next.push(homeTab());
-      if (id === activeId) setActiveId(next[Math.min(i, next.length - 1)]!.id);
-      return next;
-    });
-  }, [activeId]);
+    const prev = tabsRef.current;
+    const i = prev.findIndex((t) => t.id === id);
+    if (i < 0) return;
+    const tab = prev[i]!;
+    rememberClosed(tab);
+    releaseTab(tab);
+    const next = prev.filter((t) => t.id !== id);
+    if (!next.length) next.push(homeTab());
+    setTabs(next);
+    if (id === activeId) setActiveId(next[Math.min(i, next.length - 1)]!.id);
+  }, [activeId, releaseTab, rememberClosed]);
+
+  /** Chrome's Close others / Close to the right. The clicked tab is the one that stays. */
+  const closeMany = useCallback((keepId: string, rightOnly: boolean) => {
+    const prev = tabsRef.current;
+    const keepIdx = prev.findIndex((t) => t.id === keepId);
+    if (keepIdx < 0) return;
+    const doomed = rightOnly ? prev.slice(keepIdx + 1) : prev.filter((t) => t.id !== keepId);
+    if (!doomed.length) return;
+    for (const tab of doomed) {
+      rememberClosed(tab);
+      releaseTab(tab);
+    }
+    const gone = new Set(doomed.map((t) => t.id));
+    const next = prev.filter((t) => !gone.has(t.id));
+    if (!next.length) next.push(homeTab());
+    setTabs(next);
+    if (gone.has(activeId)) setActiveId(keepId);
+  }, [activeId, releaseTab, rememberClosed]);
 
   /** Open (or focus) a page tab: Sharing, or a remote computer's folders. */
   const openPage = useCallback((page: Page, replaceActive = false) => {
@@ -162,7 +278,7 @@ export function App() {
       }
       const i = prev.findIndex((x) => x.id === activeId);
       const next = [...prev];
-      if (i >= 0 && (replaceActive ? !next[i]!.source && !next[i]!.page : false)) next.splice(i, 1, t);
+      if (i >= 0 && (replaceActive ? isEmptyTab(next[i]!) : false)) next.splice(i, 1, t);
       else next.splice(i + 1, 0, t);
       setActiveId(t.id);
       return next;
@@ -180,7 +296,7 @@ export function App() {
   }, []);
 
   const goHome = useCallback(() => {
-    const existing = tabs.find((t) => !t.source && !t.page);
+    const existing = tabs.find(isEmptyTab);
     if (existing) {
       setActiveId(existing.id);
     } else {
@@ -198,14 +314,19 @@ export function App() {
     }
   }, [bridge, openFiles]);
 
-  const openPath = useCallback(async (path: string) => {
-    if (!bridge.openPath) return;
-    try {
-      openFiles([await bridge.openPath(path)]);
-    } catch (err) {
-      setNotice(`Could not open ${path}: ${(err as Error).message}`);
+  const reopenClosed = useCallback(async () => {
+    const entry = closedTabs.current.shift();
+    if (!entry) return;
+    if (entry.kind === "page") {
+      openPage(entry.page);
+      return;
     }
-  }, [bridge, openFiles]);
+    try {
+      openFiles([await entry.reopen()]);
+    } catch (err) {
+      setNotice(`Could not reopen ${entry.name}: ${(err as Error).message}`);
+    }
+  }, [openFiles, openPage]);
 
   const reopenRecent = useCallback(async (r: Recent) => {
     if (r.remote) {
@@ -217,10 +338,25 @@ export function App() {
       });
       return;
     }
-    if (r.path) {
-      void openPath(r.path);
+    // Main owns the record: the renderer can name a recent only by the opaque id main handed out.
+    if (!r.restoreId || !bridge.openRecent) {
+      setNotice(`Could not reopen ${r.name}: open it again from Open.`);
+      return;
     }
-  }, [bridge, hosts, openFiles, openPath]);
+    try {
+      openFiles([await bridge.openRecent(r.restoreId)]);
+      setMissingPaths((prev) => {
+        if (!r.path || !prev.has(r.path)) return prev;
+        const next = new Set(prev);
+        next.delete(r.path);
+        return next;
+      });
+    } catch (err) {
+      const failedPath = r.path;
+      if (failedPath) setMissingPaths((prev) => (prev.has(failedPath) ? prev : new Set(prev).add(failedPath)));
+      setNotice(`Could not reopen ${r.name}: ${(err as Error).message}`);
+    }
+  }, [bridge, hosts, openFiles]);
 
   const reloadActiveTab = useCallback(async () => {
     if (!active.source?.reopen) return;
@@ -245,8 +381,120 @@ export function App() {
     (window as any).__univiewReloadActiveTab = reloadActiveTab;
   }, [reloadActiveTab]);
 
-  // Files from the OS: file associations, second instance, share/VIEW intents.
-  useEffect(() => bridge.onExternalOpen((files) => openFiles(files)), [bridge, openFiles]);
+  // Restore the last session's tabs on launch as unloaded entries; the main process re-grants a file
+  // (by its opaque restore id) only when its tab is first shown, so launch never reads every file at once.
+  // Only the first window restores; each window saves into its own slot.
+  useEffect(() => {
+    if (restoreStarted.current) return;
+    restoreStarted.current = true;
+    const saved = restoreSessionOnLaunch && bridge.restoreSession ? loadSession(sessionSlot) : null;
+
+    const apply = (session: SavedSession | null, missing: string[] = []) => {
+      if (session) {
+        const gone = new Set(missing);
+        const kept = session.tabs.filter((t) => !gone.has(t.id));
+        if (kept.length) {
+          const restored: Tab[] = kept.map((s) => ({
+            id: `restore-${Math.random().toString(36).slice(2)}`,
+            source: null,
+            restore: s,
+            restoredFromSession: true,
+          }));
+          const wanted = session.tabs[session.active]?.id;
+          const index = Math.max(0, kept.findIndex((t) => t.id === wanted));
+          setTabs(restored);
+          setActiveId(restored[index]!.id);
+        }
+        if (missing.length) {
+          setNotice(`${missing.length} file${missing.length === 1 ? "" : "s"} could not be reopened`);
+        }
+      }
+      setSessionRestored(true);
+    };
+
+    if (!saved) {
+      apply(null);
+      return;
+    }
+    if (!bridge.sessionMissing) {
+      apply(saved);
+      return;
+    }
+    // A stat-only pass in main filters missing files before any restored tab is shown or activated.
+    let cancelled = false;
+    void bridge.sessionMissing(saved.tabs.map((t) => t.id)).then(
+      (missing) => {
+        if (!cancelled) apply(saved, missing);
+      },
+      () => {
+        if (!cancelled) apply(saved);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, restoreSessionOnLaunch, sessionSlot]);
+
+  const restoring = useRef(new Set<string>());
+  useEffect(() => {
+    const tab = tabs.find((t) => t.id === activeId);
+    const pending = tab?.restore;
+    if (!pending || !bridge.restoreSession || restoring.current.has(activeId)) return;
+    const tabId = activeId;
+    restoring.current.add(tabId);
+    bridge.restoreSession(pending.id).then(
+      (source) => {
+        restoring.current.delete(tabId);
+        const tab = tabsRef.current.find((t) => t.id === tabId);
+        // An external open of the same file may have filled this tab while the load was in flight.
+        if (!tab || tab.restore?.id !== pending.id) return source.release();
+        setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, source, restore: undefined } : t)));
+      },
+      () => {
+        restoring.current.delete(tabId);
+        const current = tabsRef.current.find((t) => t.id === tabId);
+        if (!current || current.restore?.id !== pending.id) return;
+        setNotice(`${pending.name} could not be reopened`);
+        const prev = tabsRef.current;
+        const i = prev.findIndex((t) => t.id === tabId);
+        if (i < 0) return;
+        const next = prev.filter((t) => t.id !== tabId);
+        if (!next.length) next.push(homeTab());
+        setTabs(next);
+        setActiveId((cur) => (cur === tabId ? next[Math.min(i, next.length - 1)]!.id : cur));
+      }
+    );
+  }, [tabs, activeId, bridge]);
+
+  // Persist restorable tabs (by restore id, never by path) and which one is active. Pages, remote and agent tabs are not restorable.
+  useEffect(() => {
+    if (!sessionRestored) return;
+    const saved: SavedTab[] = [];
+    let activeIndex = -1;
+    for (const tab of tabs) {
+      const s = tab.source;
+      const entry = tab.restore ?? (s?.restoreId && !s.remote && !tab.scopeId ? { id: s.restoreId, name: s.name } : null);
+      if (!entry) continue;
+      if (tab.id === activeId) activeIndex = saved.length;
+      saved.push(entry);
+    }
+    saveSession(saved, Math.max(0, activeIndex), sessionSlot);
+  }, [tabs, activeId, sessionRestored, sessionSlot]);
+
+  // Merge this window's tabs into the main slot when the window goes away, like Chrome folding windows on quit.
+  useEffect(() => {
+    if (sessionSlot === "main") return;
+    const merge = () => mergeSessionSlot(sessionSlot);
+    window.addEventListener("pagehide", merge);
+    return () => window.removeEventListener("pagehide", merge);
+  }, [sessionSlot]);
+
+  // Files from the OS: file associations, second instance, share/VIEW intents. Subscribe only after the
+  // session restore has committed its tabs; the preload flushes queued opens synchronously on subscribe.
+  useEffect(() => {
+    if (!sessionRestored) return;
+    return bridge.onExternalOpen((files) => openFiles(files));
+  }, [bridge, openFiles, sessionRestored]);
 
   // Agent subscriptions for view, review, and close-tab events
   useEffect(() => {
@@ -281,7 +529,7 @@ export function App() {
       setTabs((prev) => {
         const next = [...prev];
         const idx = next.findIndex((t) => t.id === activeId);
-        if (idx >= 0 && next[idx]!.source === null && !next[idx]!.page) {
+        if (idx >= 0 && isEmptyTab(next[idx]!)) {
           next.splice(idx, 1, newTab);
         } else {
           next.push(newTab);
@@ -320,7 +568,7 @@ export function App() {
       setTabs((prev) => {
         const next = [...prev];
         const idx = next.findIndex((t) => t.id === activeId);
-        if (idx >= 0 && next[idx]!.source === null && !next[idx]!.page) {
+        if (idx >= 0 && isEmptyTab(next[idx]!)) {
           next.splice(idx, 1, newTab);
         } else {
           next.push(newTab);
@@ -447,10 +695,18 @@ export function App() {
       if (!mod) return;
       const k = e.key.toLowerCase();
       if (k === "o") { e.preventDefault(); void pick(); }
+      else if (k === "t" && e.shiftKey) { e.preventDefault(); void reopenClosed(); }
       else if (k === "t") { e.preventDefault(); newTab(); }
       else if (k === "n") {
         e.preventDefault();
         (window as unknown as { uniview?: { newWindow?: () => void } }).uniview?.newWindow?.();
+      }
+      else if (k === "w" && e.shiftKey) {
+        e.preventDefault();
+        const win = window as unknown as { uniview?: { closeWindow?: () => void }; close?: () => void };
+        if (win.uniview?.closeWindow) win.uniview.closeWindow();
+        // Needs IPC on desktop; the browser fallback only works for script-opened windows.
+        else try { win.close?.(); } catch {}
       }
       else if (k === "w") { e.preventDefault(); closeTab(activeId); }
       else if (k === "r") { e.preventDefault(); void reloadActiveTab(); }
@@ -472,7 +728,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [tabs, activeId, pick, newTab, closeTab]);
+  }, [tabs, activeId, pick, newTab, closeTab, reopenClosed]);
 
   // Android back navigation.
   useEffect(() => {
@@ -524,11 +780,18 @@ export function App() {
       dragDepth.current = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      const electronPath = (f: File) => (window as unknown as { uniview?: { pathOf?: (f: File) => string } }).uniview?.pathOf?.(f);
-      const paths = files.map(electronPath);
-      if (bridge.openPath && paths.every(Boolean)) {
-        // Desktop: reopen through the main process so the grant, streaming and recents use the real path.
-        void Promise.all(paths.map((p) => bridge.openPath!(p!))).then((s) => openFiles(s), (err: Error) => setNotice(err.message));
+      if (files.length === 1 && bridge.openFile) {
+        // Desktop: the preload resolves the real OS path; main refuses a File the page built in JS.
+        void bridge.openFile(files[0]!).then(
+          (s) => openFiles(s),
+          (err: Error) => setNotice(err.message)
+        );
+      } else if (bridge.openDropped) {
+        // Desktop: the preload resolves real OS paths with webUtils and main records them as user opens.
+        void bridge.openDropped(files).then(
+          (s) => openFiles(s.length ? s : files.map((f) => blobSource(f, f.name))),
+          (err: Error) => setNotice(err.message)
+        );
       } else {
         openFiles(files.map((f) => blobSource(f, f.name)));
       }
@@ -546,48 +809,86 @@ export function App() {
   }, [bridge, openFiles]);
 
   useEffect(() => {
-    const t = active.source ? active.source.name : pageTitle(active, hosts);
+    const t = active.source?.name ?? active.restore?.name ?? pageTitle(active, hosts);
     document.title = `${t} – UniView`;
   }, [active, hosts]);
 
   const hostFor = (hostId: string) => hosts.find((h) => h.hostId === hostId);
 
-  const onDetected = useCallback((id: string, d: Detection) => setTabs((prev) => prev.map((t) => (t.id === id ? (t.detection === d ? t : { ...t, detection: d }) : t))), []);
+  const onDetected = useCallback((id: string, d: Detection) => {
+    setTabs((prev) => prev.map((t) => (t.id === id ? (t.detection === d ? t : { ...t, detection: d }) : t)));
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (tab?.source && !tab.source.remote) {
+      void captureRecentThumb(bridge, tab.source, d.kind);
+    }
+  }, [bridge]);
   const onReady = useCallback((tab: Tab, ms: number) => {
     (window.__univiewMetrics ??= []).push({ name: tab.source?.name ?? "", kind: tab.detection?.kind, ms: Math.round(ms) });
   }, []);
 
+  const stripTabs = useMemo<StripTab[]>(
+    () =>
+      tabs.map((t) => ({
+        id: t.id,
+        label: t.source?.name ?? t.restore?.name ?? pageTitle(t, hosts),
+        path: t.source?.path,
+        size: t.source?.size,
+        icon: t.source ? (
+          <FileIcon source={t.source} kind={t.detection?.kind} small />
+        ) : (
+          <span className="tab-home" aria-hidden>
+            {t.page?.kind === "sharing" ? "⇄" : t.page?.kind === "agents" ? "🤖" : t.page?.kind === "remote" ? "🖥" : <img className="tab-logo" src={logoUrl} alt="" />}
+          </span>
+        ),
+      })),
+    [tabs, hosts]
+  );
+
+  const copyPath = useCallback((path: string) => {
+    try {
+      void navigator.clipboard?.writeText(path);
+    } catch {}
+  }, []);
+
+  const duplicateTab = useCallback((id: string) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab?.source || tab.source.remote || tab.scopeId || !tab.source.reopen) return;
+    void tab.source.reopen().then(
+      (fresh) => openFiles([fresh], true, true),
+      (err: Error) => setNotice(`Could not duplicate ${tab.source!.name}: ${err.message}`)
+    );
+  }, [openFiles]);
+
+  const revealTab = (id: string) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (tab?.source) bridge.revealInFolder?.(tab.source);
+  };
+
   return (
     <div className="app">
       <header className="chrome">
-        <div className="tabstrip" role="tablist" aria-label="Open files">
-          {tabs.map((t) => (
-            <div
-              key={t.id}
-              role="tab"
-              aria-selected={t.id === activeId}
-              className={`tab ${t.id === activeId ? "active" : ""}`}
-              onMouseDown={(e) => { if (e.button === 1) { e.preventDefault(); closeTab(t.id); } }}
-              onClick={() => setActiveId(t.id)}
-              title={t.source ? `${t.source.path ?? t.source.name}\n${t.detection?.label ?? ""} · ${formatBytes(t.source.size)}` : "New tab"}
-            >
-              {t.source ? <KindBadge kind={t.detection?.kind} small /> : <span className="tab-home" aria-hidden>{t.page?.kind === "sharing" ? "⇄" : t.page?.kind === "agents" ? "🤖" : t.page?.kind === "remote" ? "🖥" : <img className="tab-logo" src={logoUrl} alt="" />}</span>}
-              <span className="tab-title">{t.source?.name ?? pageTitle(t, hosts)}</span>
-              <button className="tab-close" aria-label={`Close ${t.source?.name ?? "tab"}`} onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}>×</button>
-            </div>
-          ))}
-          <button className="tab-new" onClick={newTab} aria-label="New tab" title="New tab (Ctrl+T)">+</button>
-          <button className="top-open" onClick={pick} title="Open files (Ctrl+O)">Open</button>
-        </div>
+        <TabStrip
+          tabs={stripTabs}
+          activeId={activeId}
+          onActivate={setActiveId}
+          onClose={closeTab}
+          onCloseOthers={(id) => closeMany(id, false)}
+          onCloseRight={(id) => closeMany(id, true)}
+          onDuplicate={duplicateTab}
+          onCopyPath={copyPath}
+          onReveal={bridge.revealInFolder ? revealTab : undefined}
+          onReorder={(fromId, insertIndex) => setTabs((prev) => moveTab(prev, fromId, insertIndex))}
+          onNew={newTab}
+          onOpen={pick}
+        />
         {showOmnibox && (
           <Omnibox
             active={active}
             tabs={tabs}
             recents={recents}
-            canOpenPath={!!bridge.openPath}
             onPick={pick}
             onSwitch={(id) => { setActiveId(id); setShowOmnibox(false); }}
-            onOpenPath={(p) => { openPath(p); setShowOmnibox(false); }}
+            onOpenRecent={(r) => { void reopenRecent(r); setShowOmnibox(false); }}
             onReveal={active.source && bridge.revealInFolder ? () => bridge.revealInFolder!(active.source!) : undefined}
             onHome={() => { goHome(); setShowOmnibox(false); }}
           />
@@ -617,11 +918,19 @@ export function App() {
                 detection={t.agentSupplied ? t.detection : undefined}
                 onDetected={(d) => { onDetected(t.id, d); }}
                 onReady={(ms) => onReady(t, ms)}
-                onOpen={(f) => openFiles(f, false)}
+                onOpen={(f) => {
+                  if ((t.detection?.kind === "video" || t.detection?.kind === "audio") && f.length === 1) {
+                    replaceTabSource(t.id, f[0]!);
+                  } else {
+                    openFiles(f, false);
+                  }
+                }}
                 active={t.id === activeId}
               />
-            ) : t.page?.kind === "sharing" && (bridge.share || (window as any).uniview?.share) ? (
-              <SharingPanel share={bridge.share || (window as any).uniview?.share} />
+            ) : t.restore ? (
+              <p className="tab-restoring muted" aria-live="polite">Reopening {t.restore.name}…</p>
+            ) : t.page?.kind === "sharing" && bridge.share ? (
+              <SharingPanel share={bridge.share} />
             ) : t.page?.kind === "agents" ? (
               <AgentsPanel agents={bridge.agents} />
             ) : t.page?.kind === "remote" && bridge.remoteTransport && hostFor(t.page.hostId) ? (
@@ -635,9 +944,9 @@ export function App() {
             ) : (
               <Home
                 recents={recents}
-                canReopen={!!bridge.openPath}
                 hosts={hosts}
-                canShare={Boolean(hasElectronApi() && (bridge.share || (window as any).uniview?.share))}
+                canShare={Boolean(hasElectronApi() && bridge.share)}
+                missingPaths={missingPaths}
                 onPick={pick}
                 onReopen={reopenRecent}
                 onForget={(r) => setRecents(forgetRecent(r))}
@@ -646,6 +955,10 @@ export function App() {
                 onForgetHost={(hostId) => {
                   disconnect(hostId);
                   setHosts(forgetHost(hostId));
+                  // Close tabs browsing that computer rather than leaving them on Home.
+                  for (const t of tabsRef.current) {
+                    if (t.page?.kind === "remote" && t.page.hostId === hostId) closeTab(t.id);
+                  }
                 }}
                 onOpenSharing={() => openPage({ kind: "sharing" }, true)}
               />
@@ -688,38 +1001,59 @@ export function App() {
   );
 }
 
-function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenPath, onReveal, onHome, onAgents }: {
+/** Exact name, then prefix, then substring, then a loose subsequence match; 0 = no match. */
+function omniboxScore(name: string, q: string): number {
+  const n = name.toLowerCase();
+  if (n === q) return 100;
+  if (n.startsWith(q)) return 80;
+  if (n.includes(q)) return 50;
+  let j = 0;
+  for (let i = 0; i < n.length && j < q.length; i++) if (n[i] === q[j]) j++;
+  return j === q.length ? 20 : 0;
+}
+
+function Omnibox({ active, tabs, recents, onPick, onSwitch, onOpenRecent, onReveal, onHome, onAgents }: {
   active: Tab;
   tabs: Tab[];
   recents: Recent[];
-  canOpenPath: boolean;
   onPick: () => void;
   onSwitch: (id: string) => void;
-  onOpenPath: (p: string) => void;
+  onOpenRecent: (r: Recent) => void;
   onReveal?: () => void;
   onHome: () => void;
   onAgents?: () => void;
 }) {
   const [value, setValue] = useState<string | null>(null);
+  const [selected, setSelected] = useState(0);
   const shown = value ?? (active.source ? active.source.path ?? active.source.name : "");
   const q = (value ?? "").trim().toLowerCase();
   const matches = q
     ? [
-        ...tabs.filter((t) => t.source && t.source.name.toLowerCase().includes(q)).map((t) => ({ kind: "tab" as const, label: t.source!.name, id: t.id, detail: "Open tab" })),
-        ...recents.filter((r) => r.name.toLowerCase().includes(q) && (canOpenPath ? !!r.path : true)).slice(0, 6).map((r) => ({ kind: "recent" as const, label: r.name, id: r.path ?? r.name, detail: r.path ?? "Recent" })),
-      ].slice(0, 8)
+        ...tabs
+          .filter((t) => t.source)
+          .map((t) => ({ kind: "tab" as const, label: t.source!.name, id: t.id, detail: "Open tab" })),
+        ...recents.map((r) => ({
+          kind: "recent" as const,
+          label: r.name,
+          id: r.restoreId ?? r.path ?? r.name,
+          detail: r.path ?? "Recent",
+          recent: r,
+        })),
+      ]
+        .map((m) => ({ ...m, score: omniboxScore(m.label, q) }))
+        .filter((m) => m.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8)
     : [];
-  const looksLikePath = canOpenPath && /^(?:[a-zA-Z]:[\\/]|\/|\\\\|~)/.test(value ?? "");
+  const selectedIndex = Math.min(selected, Math.max(0, matches.length - 1));
   const submit = () => {
-    const v = (value ?? "").trim();
-    if (looksLikePath) onOpenPath(v);
-    else if (matches[0]) choose(matches[0]);
+    if (matches[selectedIndex]) choose(matches[selectedIndex]!);
     setValue(null);
     (document.activeElement as HTMLElement | null)?.blur();
   };
   const choose = (m: (typeof matches)[number]) => {
     if (m.kind === "tab") onSwitch(m.id);
-    else if (canOpenPath && m.id) onOpenPath(m.id);
+    else onOpenRecent(m.recent);
     setValue(null);
   };
   return (
@@ -749,29 +1083,41 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
       )}
       <button className="omni-open" onClick={onPick} title="Open files (Ctrl+O)">Open</button>
       <div className="omnibox-wrap">
-        <span className="omni-icon" aria-hidden>{active.source ? <KindBadge kind={active.detection?.kind} small /> : "🔍"}</span>
+        <span className="omni-icon" aria-hidden>{active.source ? <FileIcon source={active.source} kind={active.detection?.kind} small /> : "🔍"}</span>
         <input
           id="omnibox"
           className="omnibox"
           value={shown}
-          placeholder={canOpenPath ? "Search open tabs and recent files, or paste a file path" : "Search open tabs and recent files"}
+          placeholder="Search open tabs and recent files"
           spellCheck={false}
           autoComplete="off"
-          onFocus={(e) => { setValue(""); requestAnimationFrame(() => e.target.select()); }}
+          onFocus={(e) => { setValue(""); setSelected(0); requestAnimationFrame(() => e.target.select()); }}
           onBlur={() => setTimeout(() => setValue(null), 150)}
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => { setValue(e.target.value); setSelected(0); }}
           onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              if (!matches.length) return;
+              e.preventDefault();
+              const delta = e.key === "ArrowDown" ? 1 : -1;
+              setSelected(Math.min(matches.length - 1, Math.max(0, selectedIndex + delta)));
+              return;
+            }
             if (e.key === "Enter") submit();
             if (e.key === "Escape") { setValue(null); e.currentTarget.blur(); }
           }}
           aria-label="Address and search"
         />
         {active.detection && value === null && <span className="omni-meta">{active.detection.label} · {formatBytes(active.source?.size ?? -1)}</span>}
-        {(matches.length > 0 || looksLikePath) && value !== null && (
+        {matches.length > 0 && value !== null && (
           <ul className="omni-suggest" role="listbox">
-            {looksLikePath && <li role="option" aria-selected onMouseDown={(e) => { e.preventDefault(); submit(); }}><strong>Open</strong> {value}</li>}
-            {matches.map((m) => (
-              <li key={m.kind + m.id} role="option" aria-selected={false} onMouseDown={(e) => { e.preventDefault(); choose(m); }}>
+            {matches.map((m, i) => (
+              <li
+                key={m.kind + m.id}
+                role="option"
+                aria-selected={i === selectedIndex}
+                onMouseEnter={() => setSelected(i)}
+                onMouseDown={(e) => { e.preventDefault(); choose(m); }}
+              >
                 <span>{m.label}</span>
                 <span className="muted small ellipsis">{m.detail}</span>
               </li>
@@ -798,9 +1144,9 @@ function pageTitle(t: Tab, hosts: HostRecord[]): string {
 
 function Home({
   recents,
-  canReopen,
   hosts = [],
   canShare,
+  missingPaths,
   onPick,
   onReopen,
   onForget,
@@ -810,9 +1156,9 @@ function Home({
   onOpenSharing,
 }: {
   recents: Recent[];
-  canReopen: boolean;
   hosts?: HostRecord[];
   canShare?: boolean;
+  missingPaths?: Set<string>;
   onPick: () => void;
   onReopen: (r: Recent) => void;
   onForget: (r: Recent) => void;
@@ -825,6 +1171,88 @@ function Home({
   const [confirmClient, setConfirmClient] = useState<"claude" | "codex" | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [busyClient, setBusyClient] = useState<string | null>(null);
+  const [recentQuery, setRecentQuery] = useState("");
+  const [pinned, setPinned] = useState<string[]>(() => loadPinned());
+
+  const q = recentQuery.trim().toLowerCase();
+  const matchingRecents = recents.filter(
+    (r) => !q || r.name.toLowerCase().includes(q) || (r.path ?? "").toLowerCase().includes(q)
+  );
+  const isPinned = (r: Recent) => pinned.includes(recentPinKey(r));
+  // Pinned always show, however old; the 12-item limit applies only to the unpinned rest.
+  const pinnedRecents = matchingRecents.filter(isPinned);
+  const otherRecents = matchingRecents.filter((r) => !isPinned(r)).slice(0, 12);
+  const visibleCount = pinnedRecents.length + otherRecents.length;
+  const recentGroups = (["today", "yesterday", "earlier"] as const)
+    .map((key) => ({
+      key,
+      label: key === "today" ? "Today" : key === "yesterday" ? "Yesterday" : "Earlier",
+      items: otherRecents.filter((r) => dayBucket(r.openedAt) === key),
+    }))
+    .filter((g) => g.items.length > 0);
+
+  const togglePin = (r: Recent) => {
+    const key = recentPinKey(r);
+    setPinned(savePinned(pinned.includes(key) ? pinned.filter((k) => k !== key) : [...pinned, key]));
+  };
+
+  const renderRecent = (r: Recent) => {
+    const key = recentPinKey(r);
+    const pinnedHere = pinned.includes(key);
+    const missing = !!r.path && !!missingPaths?.has(r.path);
+    const canOpen = !missing && (!!r.remote || !!r.restoreId);
+    return (
+      <li key={key} className={`recent-tile${missing ? " missing" : ""}`}>
+        <button
+          type="button"
+          className="recent-tile-open"
+          disabled={!canOpen}
+          onClick={() => onReopen(r)}
+          title={
+            missing
+              ? "This file is no longer at that path"
+              : canOpen
+                ? (r.path ?? r.name)
+                : "Reopen by choosing the file again"
+          }
+        >
+          <span className="recent-tile-thumb">
+            <RecentThumb recent={r} />
+          </span>
+          <span className="recent-name">{r.name}</span>
+          <span className="muted small ellipsis">{missing ? "File not found" : (r.path ?? formatBytes(r.size))}</span>
+          <span className="recent-when muted small">{relativeTime(r.openedAt)}</span>
+        </button>
+        <div className="recent-tile-actions">
+          <button
+            type="button"
+            className="link small"
+            aria-pressed={pinnedHere}
+            aria-label={`${pinnedHere ? "Unpin" : "Pin"} ${r.name}`}
+            onClick={() => togglePin(r)}
+          >
+            {pinnedHere ? "Unpin" : "Pin"}
+          </button>
+          {missing && (
+            <button type="button" className="link small" aria-label={`Locate ${r.name}`} onClick={onPick}>
+              Locate…
+            </button>
+          )}
+          <button
+            type="button"
+            className="link small"
+            onClick={() => {
+              if (pinnedHere) setPinned(savePinned(pinned.filter((k) => k !== key)));
+              onForget(r);
+            }}
+            aria-label={`Remove ${r.name} from recent`}
+          >
+            Remove
+          </button>
+        </div>
+      </li>
+    );
+  };
 
   const refreshStatus = useCallback(async () => {
     const electron = (window as any).uniview;
@@ -1035,7 +1463,7 @@ function Home({
       )}
 
       {/* ponytail: Phone sharing row does not probe network or active peer count on Home; upgrade: show live connected phone badge if desired */}
-      {(canShare ?? Boolean(hasElectronApi() && (window as any).uniview?.share)) && onOpenSharing && (
+      {(canShare ?? hasElectronApi()) && onOpenSharing && (
         <div className="home-agents-row" aria-label="Phone">
           <div className="home-agent-item">
             <span className="home-agent-name">Phone</span>
@@ -1051,39 +1479,36 @@ function Home({
         </div>
       )}
 
-      {/* 3. Plain recent files list, no thumbnails */}
+      {/* 3. Recents as a thumbnail grid, pinned first, searchable */}
       {recents.length > 0 && (
-        <section className="recents" aria-label="Recent files">
-          <h2>Recent</h2>
-          <ul>
-            {recents.slice(0, 12).map((r) => {
-              const canOpen = !!r.remote || (canReopen && !!r.path);
-              return (
-                <li key={r.path ?? r.name}>
-                  <button
-                    type="button"
-                    className="recent plain"
-                    disabled={!canOpen}
-                    onClick={() => onReopen(r)}
-                    title={canOpen ? r.path : "Reopen by choosing the file again"}
-                  >
-                    <span className="recent-name">{r.name}</span>
-                    <span className="muted small ellipsis">
-                      {r.path ?? formatBytes(r.size)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="link small"
-                    onClick={() => onForget(r)}
-                    aria-label={`Remove ${r.name} from recent`}
-                  >
-                    Remove
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+        <section className="recents home-recents" aria-label="Recent files">
+          <div className="recents-head">
+            <h2>Recent</h2>
+            <input
+              className="recent-search"
+              type="search"
+              value={recentQuery}
+              onChange={(e) => setRecentQuery(e.target.value)}
+              placeholder="Search recent files…"
+              autoComplete="off"
+              aria-label="Search recent files"
+            />
+          </div>
+          {pinnedRecents.length > 0 && (
+            <div className="recent-group">
+              <h3>Pinned</h3>
+              <ul className="recent-grid">{pinnedRecents.map(renderRecent)}</ul>
+            </div>
+          )}
+          {recentGroups.map((group) => (
+            <div key={group.key} className="recent-group">
+              <h3>{group.label}</h3>
+              <ul className="recent-grid">{group.items.map(renderRecent)}</ul>
+            </div>
+          ))}
+          {q && visibleCount === 0 && (
+            <p className="muted small">No recent files match “{recentQuery}”.</p>
+          )}
         </section>
       )}
     </div>

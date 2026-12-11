@@ -18,3 +18,4 @@ export interface LiveWindowLike {
 export function isNewWindowShortcut(input: unknown, platform?: string): boolean;
 export function hasOtherLiveWindows(allWindows: unknown, currentWindow?: unknown): boolean;
 export function shouldStopAppAgentsOnRenderProcessGone(allWindows: unknown, currentWindow?: unknown): boolean;
+export function windowSessionArgs(index: number): { slot: string; restore: boolean; args: string[] };

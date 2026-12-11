@@ -23,17 +23,81 @@ export interface FileSource {
   release(): void;
   /** A fresh source for the same file with its current size; absent when the shell cannot reopen it. */
   reopen?(): Promise<FileSource>;
+  /** Opaque id the desktop shell's own session record knows this file by; absent for anything not restorable. */
+  restoreId?: string;
+  /** A media sibling of a file the user opened; main confirms it when the user opens it as a tab. */
+  sibling?: boolean;
+}
+
+export interface MediaBridgeInfo {
+  duration?: number;
+  chapters: { start: number; end: number; title: string }[];
+  audioTracks: { id: number; label: string }[];
+  subtitleTracks?: { index: number; label: string; language?: string }[];
+  stats: Record<string, string>;
+  cover?: string;
+  planMode?: "direct" | "remux" | "transcode" | "unsupported";
+}
+
+export interface MediaBridgeSubtitleTrack {
+  id: string;
+  label: string;
+  language?: string;
+  kind: "sidecar" | "embedded";
+  token?: string;
+  name?: string;
+  size?: number;
+}
+
+export interface MediaBridgeStreamOpts {
+  start?: number;
+  audioIndex?: number;
+  caps: Record<string, boolean>;
+}
+
+export interface MediaBridgeStreamInfo {
+  url: string;
+  startOffset: number;
+  duration: number;
+  mode: "remux" | "transcode";
+}
+
+export interface MediaBridge {
+  info(source: FileSource, caps?: Record<string, boolean>): Promise<MediaBridgeInfo | null>;
+  siblings(source: FileSource): Promise<FileSource[]>;
+  subtitles(source: FileSource): Promise<MediaBridgeSubtitleTrack[]>;
+  loadSubtitleBytes(track: MediaBridgeSubtitleTrack): Promise<ArrayBuffer>;
+  loadEmbeddedSubtitle(source: FileSource, index: number): Promise<string | null>;
+  pickSubtitle(): Promise<{ label: string; text: string } | null>;
+  stream(source: FileSource, opts: MediaBridgeStreamOpts): Promise<MediaBridgeStreamInfo | null>;
 }
 
 export interface ShellBridge {
   kind: "web" | "electron" | "capacitor";
   pickFiles(): Promise<FileSource[]>;
-  openPath?(path: string): Promise<FileSource>;
+  /** Open a file from the main process's own record (recent files); only opaque ids it handed out work. */
+  openRecent?(id: string): Promise<FileSource>;
+  /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
+  restoreSession?(id: string): Promise<FileSource>;
+  /** Confirm a media sibling the user opened; returns its restoreId when main trusts its provenance. */
+  openToken?(source: FileSource): Promise<string | undefined>;
+  /** Which saved restore ids point at files that no longer exist (stat only, no grants). */
+  sessionMissing?(ids: string[]): Promise<string[]>;
+  /** Open one OS File the person chose; the desktop preload resolves its real disk path. */
+  openFile?(file: File): Promise<FileSource[]>;
+  /** Open OS-dropped File handles that the preload resolved to real paths (desktop only). */
+  openDropped?(files: File[]): Promise<FileSource[]>;
+  /** This window's session slot; only the first window restores the previous session. */
+  windowSession?: { id: string; restore: boolean };
   onExternalOpen(cb: (files: FileSource[]) => void): () => void;
   onExternalOpenError?(cb: (message: string) => void): () => void;
   revealInFolder?(source: FileSource): void;
   /** An OS thumbnail for a local file, when the platform has a thumbnailer. */
   thumbnail?(source: FileSource, size: number): Promise<Blob | null>;
+  /** Real OS file icon as PNG bytes, when the shell can provide one. */
+  fileIcon?(source: FileSource, size?: "small" | "normal" | "large"): Promise<Blob | null>;
+  /** Native media capabilities (ffprobe, ffmpeg streaming, siblings, subtitles). */
+  media?: MediaBridge;
   /** LAN transport to another computer's sharing service; absent where remote browsing is unavailable. */
   remoteTransport?: RemoteTransport;
   /** Sharing this computer with paired devices (desktop only). */

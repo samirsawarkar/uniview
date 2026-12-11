@@ -13,6 +13,26 @@ const openAgentsListeners = new Set();
 const openShareListeners = new Set();
 const themeListeners = new Set();
 
+const sessionSlotArg = process.argv.find((arg) => arg.startsWith("--uniview-session-slot="));
+const windowSession = {
+  id: sessionSlotArg ? sessionSlotArg.slice("--uniview-session-slot=".length) : "main",
+  restore: process.argv.includes("--uniview-restore-session"),
+};
+
+/** Resolve real OS File handles here, in the isolated world; a File the page builds in JS has no disk path. */
+function pathsFromFiles(files) {
+  const paths = [];
+  for (const file of Array.isArray(files) ? files : []) {
+    try {
+      const p = webUtils.getPathForFile(file);
+      if (p) paths.push(p);
+    } catch {
+      // not a real OS file: it contributes no path, and main refuses an empty list
+    }
+  }
+  return paths.slice(0, 100);
+}
+
 ipcRenderer.on("open-files", (_e, files) => {
   if (!Array.isArray(files)) return;
   if (!listeners.size) queued.push(files);
@@ -57,7 +77,12 @@ ipcRenderer.on("view:theme", (_e, theme) => {
 
 contextBridge.exposeInMainWorld("uniview", {
   pickFiles: () => ipcRenderer.invoke("uniview:pick"),
-  openPath: (path) => ipcRenderer.invoke("uniview:open-path", String(path)),
+  restoreSession: (id) => ipcRenderer.invoke("uniview:session-restore", String(id)),
+  openRecent: (id) => ipcRenderer.invoke("uniview:open-recent", String(id)),
+  openToken: (token) => ipcRenderer.invoke("uniview:open-token", String(token)),
+  sessionMissing: (ids) =>
+    ipcRenderer.invoke("uniview:session-missing", Array.isArray(ids) ? ids.map(String).slice(0, 50) : []),
+  windowSession,
   reopenAgent: (scopeId, token) =>
     ipcRenderer.invoke("uniview:reopen-agent", String(scopeId), String(token)),
   viewGrant: (scopeIdOrArgs, maybePath) => {
@@ -89,16 +114,48 @@ contextBridge.exposeInMainWorld("uniview", {
       Number(size),
       scopeId ? String(scopeId) : undefined
     ),
+  fileIcon: (token, size = "normal", scopeId) =>
+    ipcRenderer.invoke(
+      "uniview:file-icon",
+      String(token),
+      String(size),
+      scopeId ? String(scopeId) : undefined
+    ),
   reveal: (token) => ipcRenderer.send("uniview:reveal", String(token)),
-  tabClosed: (scopeId) => ipcRenderer.send("uniview:tab-closed", String(scopeId)),
-  /** Absolute path of a dropped File, so desktop drops stream from disk and appear in recents. */
-  pathOf: (file) => {
-    try {
-      return webUtils.getPathForFile(file) || "";
-    } catch {
-      return "";
-    }
+  media: {
+    info: (token, scopeId, caps) =>
+      ipcRenderer.invoke(
+        "media:info",
+        String(token),
+        scopeId ? String(scopeId) : undefined,
+        caps && typeof caps === "object" ? caps : undefined
+      ),
+    siblings: (token) => ipcRenderer.invoke("media:siblings", String(token)),
+    subtitles: (token) => ipcRenderer.invoke("media:subtitles", String(token)),
+    subtitleEmbedded: (token, index, scopeId) =>
+      ipcRenderer.invoke(
+        "media:subtitle-embedded",
+        String(token),
+        Number(index),
+        scopeId ? String(scopeId) : undefined
+      ),
+    stream: (token, opts) => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      return ipcRenderer.invoke("media:stream", String(token), {
+        start: typeof o.start === "number" ? o.start : 0,
+        audioIndex: Number.isInteger(o.audioIndex) ? o.audioIndex : undefined,
+        caps: o.caps && typeof o.caps === "object" ? o.caps : {},
+        scopeId: o.scopeId ? String(o.scopeId) : undefined,
+      });
+    },
+    pickSubtitle: () => ipcRenderer.invoke("media:pick-subtitle"),
   },
+  tabClosed: (scopeId) => ipcRenderer.send("uniview:tab-closed", String(scopeId)),
+  /** Open one real OS File; main refuses the empty path a page-built File yields. */
+  openFile: (file) => ipcRenderer.invoke("uniview:drop", pathsFromFiles([file])),
+
+  /** Turn real OS-dropped File handles into recorded opens; the preload, not the renderer, resolves paths. */
+  openDropped: (files) => ipcRenderer.invoke("uniview:drop", pathsFromFiles(files)),
   onOpenFiles: (cb) => {
     if (typeof cb !== "function") return () => {};
     listeners.add(cb);

@@ -33,6 +33,7 @@ export class RemoteHost {
   stat(root: string, path: string): Promise<{ size: number; mtime: number }>;
   read(root: string, path: string, start: number, end: number): Promise<Uint8Array>;
   thumb(root: string, path: string, size: number): Promise<Uint8Array>;
+  close(): void;
 }
 
 export function shouldRetryAfterTransportError(elapsedMs: number): boolean;

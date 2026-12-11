@@ -1,4 +1,5 @@
 import { CorruptFileError } from "./errors";
+import { parseChartSpace, type ChartModel } from "./pptx-chart";
 import { attr, descendants, kid, kids, numAttr, parseXml, path } from "./xml";
 import { ZipPackage, resolvePath } from "./zip";
 
@@ -29,6 +30,7 @@ export interface Run {
   baseline?: number; // percent, superscript > 0
   isBreak?: boolean;
   link?: string;
+  linkSlide?: number;
 }
 
 export interface Paragraph {
@@ -62,6 +64,13 @@ interface Box {
   flipV: boolean;
 }
 
+export interface ShapeEffects {
+  shadow?: { blurPt: number; distPt: number; dirDeg: number; color: string };
+  glow?: { radPt: number; color: string };
+  softEdgePt?: number;
+  reflection?: boolean;
+}
+
 export interface ShapeEl extends Box {
   type: "shape";
   geom: string;
@@ -69,6 +78,7 @@ export interface ShapeEl extends Box {
   line?: Line;
   text?: TextBody;
   adj?: number;
+  effects?: ShapeEffects;
 }
 
 export interface ImageEl extends Box {
@@ -92,12 +102,17 @@ export interface TableEl extends Box {
   rows: { h: number; cells: TableCell[] }[];
 }
 
+export interface ChartEl extends Box {
+  type: "chart";
+  chart: ChartModel;
+}
+
 export interface PlaceholderEl extends Box {
   type: "placeholder";
   label: string; // chart, diagram, media...
 }
 
-export type SlideElement = ShapeEl | ImageEl | TableEl | PlaceholderEl;
+export type SlideElement = ShapeEl | ImageEl | TableEl | ChartEl | PlaceholderEl;
 
 export interface Slide {
   index: number;
@@ -420,7 +435,7 @@ function fontName(latin: Element | undefined, theme: Theme): string | undefined 
   return tf;
 }
 
-function readRunProps(rPr: Element | undefined, ctx: Ctx, rels?: Rels): Partial<Run> {
+function readRunProps(rPr: Element | undefined, ctx: Ctx, rels?: Rels, slideIndexByPart?: Map<string, number>): Partial<Run> {
   if (!rPr) return {};
   const out: Partial<Run> = {};
   const sz = numAttr(rPr, "sz");
@@ -442,11 +457,16 @@ function readRunProps(rPr: Element | undefined, ctx: Ctx, rels?: Rels): Partial<
   const hlink = kid(rPr, "hlinkClick");
   if (hlink) {
     const rid = attr(hlink, "id");
+    const action = attr(hlink, "action");
     const rel = rid && rels ? rels.get(rid) : undefined;
-    if (rel) out.link = rel.target;
-    else {
-      const action = attr(hlink, "action");
-      if (action) out.link = action;
+    if (rel && !rel.external && slideIndexByPart?.has(rel.target)) {
+      out.linkSlide = slideIndexByPart.get(rel.target);
+    } else if (action?.startsWith("ppaction://hlinksldjump")) {
+      // Internal slide jump without a valid slide target is ignored rather than passed to external URL sanitizer.
+    } else if (rel) {
+      out.link = rel.target;
+    } else if (action) {
+      out.link = action;
     }
   }
   return out;
@@ -517,7 +537,7 @@ function readBodyProps(bodyPr: Element | undefined, inherited?: Partial<TextBody
 }
 
 /** Text body of a shape. `levels` holds inherited paragraph styles from lowest to highest priority. */
-function readTextBody(txBody: Element | undefined, ctx: Ctx, levels: ListStyle[], inheritedBody?: Partial<TextBody>, rels?: Rels): TextBody | undefined {
+function readTextBody(txBody: Element | undefined, ctx: Ctx, levels: ListStyle[], inheritedBody?: Partial<TextBody>, rels?: Rels, slideIndexByPart?: Map<string, number>): TextBody | undefined {
   if (!txBody) return undefined;
   const bodyPr = kid(txBody, "bodyPr");
   const props = readBodyProps(bodyPr, inheritedBody);
@@ -534,14 +554,14 @@ function readTextBody(txBody: Element | undefined, ctx: Ctx, levels: ListStyle[]
     const runs: Run[] = [];
     for (const r of Array.from(p.children)) {
       if (r.localName === "r" || r.localName === "fld") {
-        const rp = merge(style, readRunProps(kid(r, "rPr"), ctx, rels));
+        const rp = merge(style, readRunProps(kid(r, "rPr"), ctx, rels, slideIndexByPart));
         const text = kid(r, "t")?.textContent ?? "";
         runs.push({
           text,
           sizePt: (rp.sizePt ?? 18) * fontScale,
           bold: rp.bold, italic: rp.italic, color: rp.color, font: rp.font,
           underline: (rp as Run).underline, strike: (rp as Run).strike, baseline: (rp as Run).baseline,
-          link: (rp as Run).link,
+          link: (rp as Run).link, linkSlide: (rp as Run).linkSlide,
         });
       } else if (r.localName === "br") {
         runs.push({ text: "\n", isBreak: true, sizePt: (style.sizePt ?? 18) * fontScale });
@@ -693,7 +713,18 @@ function applyTransform(b: Box, t: Transform): Box {
   return { ...b, x: t.ox + (b.x - t.cx) * t.sx, y: t.oy + (b.y - t.cy) * t.sy, w: b.w * t.sx, h: b.h * t.sy };
 }
 
+interface ChartCache {
+  parts: Map<string, ChartModel | null>;
+  points: number;
+  parsed: number;
+}
+
+const MAX_PARSED_CHARTS = 200;
+const MAX_CACHED_CHART_POINTS = 2_000_000;
+
 interface SlideScope {
+  chartCount: number;
+  charts: ChartCache;
   pkg: ZipPackage;
   rels: Rels;
   ctx: Ctx;
@@ -701,6 +732,35 @@ interface SlideScope {
   master?: Layer;
   masterText: { title: ListStyle; body: ListStyle; other: ListStyle };
   warnings: string[];
+  slideIndexByPart: Map<string, number>;
+}
+
+function readEffects(spPr: Element | undefined, ctx: Ctx): ShapeEffects | undefined {
+  const lst = kid(spPr, "effectLst");
+  if (!lst) return undefined;
+  const out: ShapeEffects = {};
+  const shdw = kid(lst, "outerShdw");
+  if (shdw) {
+    out.shadow = {
+      blurPt: (numAttr(shdw, "blurRad") ?? 50800) / EMU_PER_PT,
+      distPt: (numAttr(shdw, "dist") ?? 38100) / EMU_PER_PT,
+      dirDeg: (numAttr(shdw, "dir") ?? 2700000) / 60000,
+      color: readColor(shdw, ctx) ?? "rgba(0, 0, 0, 0.35)",
+    };
+  }
+  const glow = kid(lst, "glow");
+  if (glow) {
+    out.glow = {
+      radPt: (numAttr(glow, "rad") ?? 63500) / EMU_PER_PT,
+      color: readColor(glow, ctx) ?? "rgba(255, 215, 0, 0.6)",
+    };
+  }
+  const soft = kid(lst, "softEdge");
+  if (soft) {
+    out.softEdgePt = (numAttr(soft, "rad") ?? 0) / EMU_PER_PT;
+  }
+  if (kid(lst, "reflection")) out.reflection = true;
+  return out.shadow || out.glow || out.softEdgePt || out.reflection ? out : undefined;
 }
 
 function textLevelsFor(ph: PhInfo | undefined, scope: SlideScope, layoutShape?: LayerShape, masterShape?: LayerShape): ListStyle[] {
@@ -728,11 +788,12 @@ function readShape(sp: Element, scope: SlideScope, t: Transform, out: SlideEleme
   const levels = textLevelsFor(ph, scope, layoutShape, masterShape);
   if (fontRefColor) levels.unshift([...Array(9)].map(() => ({ color: fontRefColor })));
   const inheritedBody = { ...masterShape?.body, ...layoutShape?.body };
-  const text = readTextBody(kid(sp, "txBody"), scope.ctx, levels, inheritedBody, scope.rels);
+  const text = readTextBody(kid(sp, "txBody"), scope.ctx, levels, inheritedBody, scope.rels, scope.slideIndexByPart);
   const geomEl = kid(spPr, "prstGeom");
   const geom = attr(geomEl, "prst") ?? (kid(spPr, "custGeom") ? "rect" : "rect");
   const gd = descendants(geomEl, "gd")[0];
   const adjVal = gd ? Number((attr(gd, "fmla") ?? "").replace(/^val\s+/, "")) : undefined;
+  const effects = readEffects(spPr, scope.ctx);
   const hasText = text?.paragraphs.some((p) => p.runs.some((r) => r.text.trim()));
   // Empty placeholders are prompts in edit mode ("Click to add title"); they do not render in a show.
   if (ph && !hasText && !fill && !line) return;
@@ -744,6 +805,7 @@ function readShape(sp: Element, scope: SlideScope, t: Transform, out: SlideEleme
     line: line ?? undefined,
     text: hasText ? text : undefined,
     adj: Number.isFinite(adjVal) ? adjVal : undefined,
+    effects,
   });
 }
 
@@ -787,7 +849,7 @@ function readTable(frame: Element, box: Box, scope: SlideScope, out: SlideElemen
       const border = (k: string) => readLine(kid(tcPr, k), scope.ctx) ?? undefined;
       const levels: ListStyle[] = [scope.masterText.other];
       if (firstRow && ri === 0) levels.push([...Array(9)].map(() => ({ color: "#FFFFFF", bold: true })));
-      const text = readTextBody(kid(tc, "txBody"), scope.ctx, levels, undefined, scope.rels) ?? { paragraphs: [], anchor: "top", insetsPt: [7.2, 3.6, 7.2, 3.6], wrap: true, vertical: false };
+      const text = readTextBody(kid(tc, "txBody"), scope.ctx, levels, undefined, scope.rels, scope.slideIndexByPart) ?? { paragraphs: [], anchor: "top", insetsPt: [7.2, 3.6, 7.2, 3.6], wrap: true, vertical: false };
       const marL = numAttr(tcPr, "marL"), marR = numAttr(tcPr, "marR"), marT = numAttr(tcPr, "marT"), marB = numAttr(tcPr, "marB");
       text.insetsPt = [marL !== undefined ? marL / EMU_PER_PT : 7.2, marT !== undefined ? marT / EMU_PER_PT : 3.6, marR !== undefined ? marR / EMU_PER_PT : 7.2, marB !== undefined ? marB / EMU_PER_PT : 3.6];
       const anchor = attr(tcPr, "anchor");
@@ -819,7 +881,50 @@ function readGraphicFrame(frame: Element, scope: SlideScope, t: Transform, out: 
   const data = descendants(frame, "graphicData")[0];
   const uri = attr(data, "uri") ?? "";
   if (uri.endsWith("/table")) return readTable(frame, box, scope, out);
-  if (uri.includes("chart")) return void out.push({ type: "placeholder", ...box, label: "Chart" });
+  if (uri.includes("chart")) {
+    if (scope.chartCount >= 20) {
+      return void out.push({ type: "placeholder", ...box, label: "Chart" });
+    }
+    scope.chartCount++;
+    const chartRef = descendants(data, "chart")[0];
+    const rid = attr(chartRef, "id");
+    const rel = rid ? scope.rels.get(rid) : undefined;
+    const part = rel && !rel.external ? rel.target : undefined;
+    if (part && scope.charts.parts.has(part)) {
+      const cached = scope.charts.parts.get(part);
+      return void out.push(cached ? { type: "chart", ...box, chart: cached } : { type: "placeholder", ...box, label: "Chart" });
+    }
+    const chartXml = part ? scope.pkg.text(part) : undefined;
+    if (chartXml) {
+      if (scope.charts.parsed >= MAX_PARSED_CHARTS || scope.charts.points >= MAX_CACHED_CHART_POINTS) {
+        return void out.push({ type: "placeholder", ...box, label: "Chart" });
+      }
+      const palette = ["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"]
+        .map((k) => scope.ctx.theme.colors[k])
+        .filter((c): c is string => !!c)
+        .map((c) => (c.startsWith("#") ? c : `#${c}`));
+      const resolveColor = (spPr: Element | undefined): string | undefined => {
+        if (!spPr) return undefined;
+        return (
+          readColor(kid(spPr, "solidFill"), scope.ctx) ??
+          readColor(kid(kid(spPr, "ln"), "solidFill"), scope.ctx)
+        );
+      };
+      try {
+        const chart = parseChartSpace(chartXml, { palette, resolveColor });
+        if (part) scope.charts.parts.set(part, chart ?? null);
+        if (chart) {
+          scope.charts.parsed++;
+          scope.charts.points += chart.series.reduce((sum, s) => sum + s.values.length, 0);
+          return void out.push({ type: "chart", ...box, chart });
+        }
+      } catch (err) {
+        if (part) scope.charts.parts.set(part, null);
+        scope.warnings.push(`Skipped chart details: ${(err as Error).message}`);
+      }
+    }
+    return void out.push({ type: "placeholder", ...box, label: "Chart" });
+  }
   if (uri.includes("diagram")) {
     // SmartArt keeps a pre-rendered drawing part; render it when present.
     const relIds = descendants(data, "relIds")[0];
@@ -965,9 +1070,16 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
   const warnings: string[] = [];
   const themeCache = new Map<string, Theme>();
   const layerCache = new Map<string, Layer | undefined>();
+  const charts: ChartCache = { parts: new Map(), points: 0, parsed: 0 };
 
   const slides: Slide[] = [];
   const ids = kids(kid(pres.documentElement, "sldIdLst"), "sldId");
+  const slideIndexByPart = new Map<string, number>();
+  ids.forEach((sldId, i) => {
+    const rid = Array.from(sldId.attributes).find((a) => a.localName === "id" && a.prefix)?.value;
+    const slidePart = rid ? presRels.get(rid)?.target : undefined;
+    if (slidePart) slideIndexByPart.set(slidePart, i);
+  });
   ids.forEach((sldId, i) => {
     // p:sldId carries both id="256" and r:id="rId2"; the relationship id is the prefixed one.
     const rid = Array.from(sldId.attributes).find((a) => a.localName === "id" && a.prefix)?.value;
@@ -1001,7 +1113,7 @@ export function parsePptx(data: ArrayBuffer | Uint8Array): Presentation {
       const layout = layoutPart ? layerCache.get(key(layoutPart)) : undefined;
       const slideOverride = readClrMap(kid(path(doc, "clrMapOvr"), "overrideClrMapping"));
       const ctx: Ctx = { theme, clrMap: slideOverride ?? layout?.ctx.clrMap ?? clrMap };
-      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings };
+      const scope: SlideScope = { pkg, rels, ctx, layout, master, masterText: masterTextStyles(master), warnings, slideIndexByPart, chartCount: 0, charts };
       const cSld = kid(doc.documentElement, "cSld");
       const background = readBackground(cSld, ctx, rels) ?? layout?.background ?? master?.background ?? { color: "#FFFFFF" };
       const elements: SlideElement[] = [];

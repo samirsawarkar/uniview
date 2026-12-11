@@ -1,11 +1,16 @@
 import { safePptxLink } from './pptx-links';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { parsePptx, type Fill, type Paragraph, type Presentation, type Slide, type SlideElement, type TextBody } from "../core/pptx";
+import { parsePptx, type Fill, type Paragraph, type Presentation, type ShapeEffects, type Slide, type SlideElement, type TextBody } from "../core/pptx";
 import { readZipEntries } from "../core/zip";
 import { extOf } from "../core/detect";
 import { Loading, Spacer, Toolbar, readAllChecked, useReady, useViewerBack } from "./common";
 import { findPresenterEntrySlide, findNextSlide, findPrevSlide, findVisibleSlide } from "./pptx-navigation";
+import { useZoomGestures } from "./zoom-gestures";
 import type { ViewerProps } from "./types";
+import { ChartView } from "./pptx/ChartView";
+import { PresenterView, type BlankScreen, type PresenterMode } from "./pptx/PresenterView";
+import { SlideSorter } from "./pptx/SlideSorter";
+import "./pptx/pptx.css";
 
 const IMAGE_MIME: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", bmp: "image/bmp",
@@ -77,15 +82,30 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
   const [pres, setPres] = useState<Presentation | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [current, setCurrent] = useState(0);
-  const [presenting, setPresenting] = useState(false);
+  const [presenterMode, setPresenterMode] = useState<PresenterMode | null>(null);
+  const [blankScreen, setBlankScreen] = useState<BlankScreen>(null);
+  const [jumpDigits, setJumpDigits] = useState("");
   const [showNotes, setShowNotes] = useState(false);
+  const [showSorter, setShowSorter] = useState(false);
+  const [zoom, setZoom] = useState(1);
   const urls = useImageUrls(pres);
   const main = useRef<HTMLDivElement>(null);
+  const jumpTimer = useRef(0);
   // A rail click scrolls the deck; that scroll must not steal the selection it came from.
   const pinned = useRef(-1);
   const settle = useRef(0);
   const unpin = useCallback(() => { pinned.current = -1; }, []);
+  const presenting = presenterMode !== null;
   useReady(!!thumb || !!pres, onReady);
+
+  useZoomGestures(main, {
+    zoom,
+    setZoom,
+    min: 0.5,
+    max: 3,
+    fit: 1,
+    enabled: active && !presenting,
+  });
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -123,37 +143,130 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
     clearTimeout(settle.current);
     settle.current = window.setTimeout(unpin, 150);
     setCurrent(i);
-    if (!presenting) main.current?.querySelector(`[data-slide="${i}"]`)?.scrollIntoView({ block: "start", behavior: "auto" });
+    if (!presenting) {
+      setShowSorter(false);
+      main.current?.querySelector(`[data-slide="${i}"]`)?.scrollIntoView({ block: "start", behavior: "auto" });
+    }
   }, [slides.length, presenting, unpin]);
 
-  const startPresenting = useCallback(() => {
+  const startPresenting = useCallback((mode: PresenterMode = "present") => {
     const entry = findPresenterEntrySlide(slides, current);
     if (entry >= 0) setCurrent(entry);
-    setPresenting(true);
+    setBlankScreen(null);
+    setJumpDigits("");
+    setPresenterMode(mode);
   }, [slides, current]);
+
+  const exitPresenting = useCallback(() => {
+    clearTimeout(jumpTimer.current);
+    setJumpDigits("");
+    setBlankScreen(null);
+    setPresenterMode(null);
+  }, []);
+
+  const activePresentIndex = useMemo(() => {
+    const entry = findPresenterEntrySlide(slides, current);
+    return entry >= 0 ? (slides[current]?.hidden ? entry : current) : -1;
+  }, [slides, current]);
+
+  const stepNextSlide = useCallback(() => {
+    const base = activePresentIndex >= 0 ? activePresentIndex : current;
+    const next = findNextSlide(slides, base);
+    if (next !== base) setCurrent(next);
+  }, [slides, activePresentIndex, current]);
+
+  const stepPrevSlide = useCallback(() => {
+    const base = activePresentIndex >= 0 ? activePresentIndex : current;
+    const prev = findPrevSlide(slides, base);
+    if (prev !== base) setCurrent(prev);
+  }, [slides, activePresentIndex, current]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest("input, textarea")) return;
+      if (!active) return;
+      const targetEl = e.target instanceof Element ? e.target : null;
+      if (targetEl?.closest("input, textarea, select")) return;
       unpin();
-      if (presenting && e.key === "Escape") return setPresenting(false);
-      if (["ArrowRight", "PageDown", " "].includes(e.key) && presenting) {
+      if (e.key === "F5" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        const next = findNextSlide(slides, current);
-        if (next !== current) setCurrent(next);
+        startPresenting(e.altKey ? "presenter" : "present");
+        return;
       }
-      if (["ArrowLeft", "PageUp"].includes(e.key) && presenting) {
+      if (!presenting) return;
+      if (e.key === "Escape") {
         e.preventDefault();
-        const prev = findPrevSlide(slides, current);
-        if (prev !== current) setCurrent(prev);
+        exitPresenting();
+        return;
       }
-      if (e.key === "F5") { e.preventDefault(); startPresenting(); }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        const lower = e.key.toLowerCase();
+        if (lower === "b") {
+          e.preventDefault();
+          setBlankScreen((v) => (v === "black" ? null : "black"));
+          return;
+        }
+        if (lower === "w") {
+          e.preventDefault();
+          setBlankScreen((v) => (v === "white" ? null : "white"));
+          return;
+        }
+        if (/^[0-9]$/.test(e.key)) {
+          e.preventDefault();
+          clearTimeout(jumpTimer.current);
+          setJumpDigits((d) => (d.length < 5 ? d + e.key : d));
+          jumpTimer.current = window.setTimeout(() => setJumpDigits(""), 2000);
+          return;
+        }
+        if (e.key === "Backspace" && jumpDigits) {
+          e.preventDefault();
+          setJumpDigits((d) => d.slice(0, -1));
+          return;
+        }
+        if (e.key === "Enter") {
+          if (jumpDigits) {
+            e.preventDefault();
+            const target = Math.max(0, Math.min(slides.length - 1, Number(jumpDigits) - 1));
+            clearTimeout(jumpTimer.current);
+            setJumpDigits("");
+            setCurrent(target);
+            return;
+          }
+          if (targetEl?.closest("button")) return;
+          e.preventDefault();
+          stepNextSlide();
+          return;
+        }
+        if (e.key === " " && targetEl?.closest("button")) return;
+        if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " " || lower === "n") {
+          e.preventDefault();
+          stepNextSlide();
+          return;
+        }
+        if (e.key === "ArrowLeft" || e.key === "PageUp" || e.key === "Backspace" || lower === "p") {
+          e.preventDefault();
+          stepPrevSlide();
+          return;
+        }
+        if (e.key === "Home") {
+          e.preventDefault();
+          const first = findPresenterEntrySlide(slides, 0);
+          if (first >= 0) setCurrent(first);
+          return;
+        }
+        if (e.key === "End") {
+          e.preventDefault();
+          const last = findPrevSlide(slides, slides.length);
+          if (last >= 0 && last < slides.length) setCurrent(last);
+        }
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [presenting, current, slides, startPresenting, unpin]);
+  }, [active, presenting, current, slides, jumpDigits, startPresenting, exitPresenting, stepNextSlide, stepPrevSlide, unpin]);
 
-  useViewerBack(active && presenting, () => setPresenting(false));
+  useEffect(() => () => clearTimeout(jumpTimer.current), []);
+
+  useViewerBack(active && presenting, exitPresenting);
 
   if (error) throw error;
   if (!pres) {
@@ -167,131 +280,120 @@ export default function PptxViewer({ source, onReady, active = true }: ViewerPro
     );
   }
 
-  if (presenting) {
-    const allHidden = slides.length === 0 || slides.every((s) => s.hidden);
-    const entry = findPresenterEntrySlide(slides, current);
-    const activeIndex = entry >= 0 ? (slides[current]?.hidden ? entry : current) : -1;
-    const s = activeIndex >= 0 ? slides[activeIndex] : undefined;
-
-    if (!s || allHidden) {
-      return (
-        <div className="presenter" onClick={() => setPresenting(false)}>
-          <div className="presenter-empty" style={{ color: "#fff", textAlign: "center", padding: 32 }}>
-            <p style={{ fontSize: 20, marginBottom: 12 }}>All slides in this presentation are hidden.</p>
-            <button
-              onClick={() => setPresenting(false)}
-              style={{ color: "#fff", border: "1px solid rgba(255,255,255,0.4)", padding: "6px 16px", borderRadius: 6, background: "rgba(255,255,255,0.1)" }}
-            >
-              Exit (Esc)
-            </button>
-          </div>
-          <div className="presenter-bar" onClick={(e) => e.stopPropagation()}>
-            <span>0 / {slides.length}</span>
-            <button onClick={() => setPresenting(false)}>Exit (Esc)</button>
-          </div>
-        </div>
-      );
-    }
-
-    const nextSlide = () => {
-      const next = findNextSlide(slides, activeIndex);
-      if (next !== activeIndex) setCurrent(next);
-    };
-
-    const prevSlide = () => {
-      const prev = findPrevSlide(slides, activeIndex);
-      if (prev !== activeIndex) setCurrent(prev);
-    };
-
+  if (presenterMode) {
     return (
-      <div className="presenter" onClick={nextSlide} onContextMenu={(e) => { e.preventDefault(); prevSlide(); }}>
-        <FitSlide pres={pres} slide={s} urls={urls} />
-        <div className="presenter-bar" onClick={(e) => e.stopPropagation()}>
-          <button onClick={prevSlide} aria-label="Previous slide">‹</button>
-          <span>{activeIndex + 1} / {slides.length}</span>
-          <button onClick={nextSlide} aria-label="Next slide">›</button>
-          <button onClick={() => setPresenting(false)}>Exit (Esc)</button>
-        </div>
-      </div>
+      <PresenterView
+        mode={presenterMode}
+        pres={pres}
+        slides={slides}
+        activeIndex={activePresentIndex}
+        blankScreen={blankScreen}
+        jumpDigits={jumpDigits}
+        onPrev={stepPrevSlide}
+        onNext={stepNextSlide}
+        onToggleMode={() => setPresenterMode((m) => (m === "presenter" ? "present" : "presenter"))}
+        onToggleBlank={(kind) => setBlankScreen((v) => (v === kind ? null : kind))}
+        onExit={exitPresenting}
+        renderSlide={(slide, width) => <SlideView pres={pres} slide={slide} urls={urls} width={width} onJumpSlide={go} />}
+        renderFitSlide={(slide) => <FitSlide pres={pres} slide={slide} urls={urls} onJumpSlide={go} />}
+      />
     );
   }
 
   return (
     <div className="viewer pptx-viewer">
       <Toolbar>
-        <button onClick={startPresenting} title="Present (F5)">▶ Present</button>
+        <button onClick={() => startPresenting("present")} title="Present (F5)">▶ Present</button>
+        <button onClick={() => startPresenting("presenter")} title="Presenter view (Alt+F5)">Presenter view</button>
+        <button onClick={() => setShowSorter((v) => !v)} className={showSorter ? "active" : ""} aria-pressed={showSorter}>Sorter</button>
         <button onClick={() => setShowNotes((v) => !v)} className={showNotes ? "active" : ""}>Notes</button>
+        <span className="sep" />
+        <button onClick={() => setZoom((z) => Math.max(0.5, z / 1.25))} aria-label="Zoom out">−</button>
+        <button onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+        <button onClick={() => setZoom((z) => Math.min(3, z * 1.25))} aria-label="Zoom in">+</button>
         <Spacer />
         <span className="muted small" data-testid="slide-count">{slides.length} slides{pres.warnings.length ? ` · ${pres.warnings.length} skipped item(s)` : ""}</span>
       </Toolbar>
-      <div className="pptx-body">
-        <nav className="slide-rail" aria-label="Slides">
-          {slides.map((s, i) => (
-            <button
-              key={i}
-              className={`rail-item ${i === current ? "active" : ""} ${s.hidden ? "hidden-slide" : ""}`}
-              style={s.hidden ? { opacity: 0.5 } : undefined}
-              onClick={() => go(i)}
-              aria-label={`Slide ${i + 1}${s.hidden ? " (hidden)" : ""}`}
-            >
-              <span className="rail-num">{i + 1}</span>
-              <div style={{ position: "relative" }}>
-                <LazySlide pres={pres} slide={s} urls={urls} width={150} />
-                {s.hidden && (
-                  <span
-                    className="rail-hidden-label"
-                    style={{
-                      position: "absolute",
-                      bottom: 4,
-                      left: 4,
-                      background: "rgba(0, 0, 0, 0.75)",
-                      color: "#fff",
-                      fontSize: "10px",
-                      fontWeight: 600,
-                      padding: "1px 6px",
-                      borderRadius: "3px",
-                      lineHeight: "14px",
-                      letterSpacing: "0.3px",
-                    }}
-                  >
-                    Hidden
-                  </span>
-                )}
-              </div>
-            </button>
-          ))}
-        </nav>
-        <div
-          className="scroll pptx-main"
-          ref={main}
-          onWheel={unpin}
-          onTouchStart={unpin}
-          onScroll={(e) => {
-            const el = e.currentTarget;
-            if (pinned.current >= 0) {
-              // Hold the click's selection until this scroll settles.
-              clearTimeout(settle.current);
-              settle.current = window.setTimeout(unpin, 150);
-              return;
-            }
-            const boxes = Array.from(el.querySelectorAll<HTMLElement>("[data-slide]"), (it) => ({ top: it.offsetTop, height: it.offsetHeight }));
-            const i = findVisibleSlide(boxes, el.scrollTop, el.clientHeight);
-            if (i >= 0) setCurrent(i);
-          }}
-        >
-          {slides.map((s, i) => (
-            <section key={i} className="slide-frame" data-slide={i} aria-label={`Slide ${i + 1}`}>
-              <ResponsiveSlide pres={pres} slide={s} urls={urls} />
-              {showNotes && s.notes && <div className="slide-notes">{s.notes}</div>}
-            </section>
-          ))}
+      {showSorter ? (
+        <SlideSorter
+          slides={slides}
+          current={current}
+          onSelect={(i) => go(i)}
+          renderThumb={(slide, width) => <LazySlide pres={pres} slide={slide} urls={urls} width={width} />}
+        />
+      ) : (
+        <div className="pptx-body">
+          <nav className="slide-rail" aria-label="Slides">
+            {slides.map((s, i) => (
+              <button
+                key={i}
+                className={`rail-item ${i === current ? "active" : ""} ${s.hidden ? "hidden-slide" : ""}`}
+                style={s.hidden ? { opacity: 0.5 } : undefined}
+                onClick={() => go(i)}
+                aria-label={`Slide ${i + 1}${s.hidden ? " (hidden)" : ""}`}
+              >
+                <span className="rail-num">{i + 1}</span>
+                <div style={{ position: "relative" }}>
+                  <LazySlide pres={pres} slide={s} urls={urls} width={150} />
+                  {s.hidden && (
+                    <span
+                      className="rail-hidden-label"
+                      style={{
+                        position: "absolute",
+                        bottom: 4,
+                        left: 4,
+                        background: "rgba(0, 0, 0, 0.75)",
+                        color: "#fff",
+                        fontSize: "10px",
+                        fontWeight: 600,
+                        padding: "1px 6px",
+                        borderRadius: "3px",
+                        lineHeight: "14px",
+                        letterSpacing: "0.3px",
+                      }}
+                    >
+                      Hidden
+                    </span>
+                  )}
+                </div>
+              </button>
+            ))}
+          </nav>
+          <div
+            className="scroll pptx-main"
+            ref={main}
+            style={{ touchAction: "pan-x pan-y" }}
+            onWheel={unpin}
+            onTouchStart={unpin}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              if (pinned.current >= 0) {
+                // Hold the click's selection until this scroll settles.
+                clearTimeout(settle.current);
+                settle.current = window.setTimeout(unpin, 150);
+                return;
+              }
+              const boxes = Array.from(el.querySelectorAll<HTMLElement>("[data-slide]"), (it) => ({ top: it.offsetTop, height: it.offsetHeight }));
+              const i = findVisibleSlide(boxes, el.scrollTop, el.clientHeight);
+              if (i >= 0) setCurrent(i);
+            }}
+          >
+            <div style={{ width: "100%", zoom }}>
+              {slides.map((s, i) => (
+                <section key={i} className="slide-frame" data-slide={i} aria-label={`Slide ${i + 1}`}>
+                  <ResponsiveSlide pres={pres} slide={s} urls={urls} onJumpSlide={go} />
+                  {showNotes && s.notes && <div className="slide-notes">{s.notes}</div>}
+                </section>
+              ))}
+            </div>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
 
-function ResponsiveSlide({ pres, slide, urls }: { pres: Presentation; slide: Slide; urls: Urls }) {
+function ResponsiveSlide({ pres, slide, urls, onJumpSlide }: { pres: Presentation; slide: Slide; urls: Urls; onJumpSlide?: (i: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(0);
   useEffect(() => {
@@ -301,10 +403,10 @@ function ResponsiveSlide({ pres, slide, urls }: { pres: Presentation; slide: Sli
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  return <div ref={ref} className="slide-holder">{w > 0 && <LazySlide pres={pres} slide={slide} urls={urls} width={w} />}</div>;
+  return <div ref={ref} className="slide-holder">{w > 0 && <LazySlide pres={pres} slide={slide} urls={urls} width={w} onJumpSlide={onJumpSlide} />}</div>;
 }
 
-function FitSlide({ pres, slide, urls }: { pres: Presentation; slide: Slide; urls: Urls }) {
+function FitSlide({ pres, slide, urls, onJumpSlide }: { pres: Presentation; slide: Slide; urls: Urls; onJumpSlide?: (i: number) => void }) {
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight });
   useEffect(() => {
     const on = () => setSize({ w: window.innerWidth, h: window.innerHeight });
@@ -312,11 +414,11 @@ function FitSlide({ pres, slide, urls }: { pres: Presentation; slide: Slide; url
     return () => window.removeEventListener("resize", on);
   }, []);
   const width = Math.min(size.w, (size.h * pres.widthPt) / pres.heightPt);
-  return <SlideView pres={pres} slide={slide} urls={urls} width={width} />;
+  return <SlideView pres={pres} slide={slide} urls={urls} width={width} onJumpSlide={onJumpSlide} />;
 }
 
 /** Renders a slide only once it scrolls near the viewport. */
-function LazySlide(props: { pres: Presentation; slide: Slide; urls: Urls; width: number }) {
+function LazySlide(props: { pres: Presentation; slide: Slide; urls: Urls; width: number; onJumpSlide?: (i: number) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [seen, setSeen] = useState(props.slide.index < 3);
   useEffect(() => {
@@ -329,12 +431,12 @@ function LazySlide(props: { pres: Presentation; slide: Slide; urls: Urls; width:
   return <div ref={ref} style={{ width: props.width, height: h }}>{seen && <SlideView {...props} />}</div>;
 }
 
-export function SlideView({ pres, slide, urls, width }: { pres: Presentation; slide: Slide; urls: Urls; width: number }) {
+export function SlideView({ pres, slide, urls, width, onJumpSlide }: { pres: Presentation; slide: Slide; urls: Urls; width: number; onJumpSlide?: (i: number) => void }) {
   const scale = width / pres.widthPt;
   return (
     <div className="slide" style={{ width, height: pres.heightPt * scale }} data-testid="slide">
       <div className="slide-inner" style={{ width: pres.widthPt, height: pres.heightPt, transform: `scale(${scale})`, ...fillStyle(slide.background, urls) }}>
-        {slide.elements.map((el, i) => <Element key={i} el={el} urls={urls} />)}
+        {slide.elements.map((el, i) => <SlideItem key={i} el={el} urls={urls} onJumpSlide={onJumpSlide} />)}
       </div>
     </div>
   );
@@ -382,7 +484,29 @@ function boxStyle(el: SlideElement): CSSProperties {
   return { position: "absolute", left: el.x, top: el.y, width: el.w, height: el.h, transform: t.join(" ") || undefined };
 }
 
-function Element({ el, urls }: { el: SlideElement; urls: Urls }) {
+function effectStyle(effects: ShapeEffects | undefined, clipped: boolean): CSSProperties {
+  if (!effects) return {};
+  const filters: string[] = [];
+  let boxShadow: string | undefined;
+  if (effects.shadow) {
+    const rad = (effects.shadow.dirDeg * Math.PI) / 180;
+    const dx = Math.round(Math.cos(rad) * effects.shadow.distPt * 100) / 100;
+    const dy = Math.round(Math.sin(rad) * effects.shadow.distPt * 100) / 100;
+    const blur = Math.round(effects.shadow.blurPt * 100) / 100;
+    if (clipped) filters.push(`drop-shadow(${dx}pt ${dy}pt ${blur}pt ${effects.shadow.color})`);
+    else boxShadow = `${dx}pt ${dy}pt ${blur}pt ${effects.shadow.color}`;
+  }
+  if (effects.glow) {
+    const rad = Math.round(effects.glow.radPt * 100) / 100;
+    filters.push(`drop-shadow(0 0 ${rad}pt ${effects.glow.color})`);
+  }
+  return {
+    boxShadow,
+    filter: filters.length ? filters.join(" ") : undefined,
+  };
+}
+
+function SlideItem({ el, urls, onJumpSlide }: { el: SlideElement; urls: Urls; onJumpSlide?: (i: number) => void }) {
   switch (el.type) {
     case "shape": {
       if (LINE_GEOMS.has(el.geom)) {
@@ -399,12 +523,13 @@ function Element({ el, urls }: { el: SlideElement; urls: Urls }) {
       const style: CSSProperties = {
         ...boxStyle(el),
         ...fillStyle(el.fill, urls),
+        ...effectStyle(el.effects, !!clip),
         borderRadius: radius,
         clipPath: clip,
         border: el.line && !clip ? `${el.line.widthPt}pt ${el.line.dash && el.line.dash !== "solid" ? "dashed" : "solid"} ${el.line.color}` : undefined,
         boxSizing: "border-box",
       };
-      return <div style={style}>{el.text && <Text body={el.text} />}</div>;
+      return <div className={el.effects?.reflection ? "slide-shape-reflection" : undefined} style={style}>{el.text && <Text body={el.text} onJumpSlide={onJumpSlide} />}</div>;
     }
     case "image": {
       const ext = extOf(el.part);
@@ -441,7 +566,7 @@ function Element({ el, urls }: { el: SlideElement; urls: Urls }) {
                         borderTop: borderCss(cell.borders?.t), borderBottom: borderCss(cell.borders?.b),
                       }}
                     >
-                      {cell.text.paragraphs.map((p, i) => <Para key={i} p={p} />)}
+                      {cell.text.paragraphs.map((p, i) => <Para key={i} p={p} onJumpSlide={onJumpSlide} />)}
                     </td>
                   ),
                 )}
@@ -451,6 +576,8 @@ function Element({ el, urls }: { el: SlideElement; urls: Urls }) {
         </table>
       );
     }
+    case "chart":
+      return <ChartView chart={el.chart} width={el.w} height={el.h} style={boxStyle(el)} />;
     case "placeholder":
       return <div className="slide-ph" style={boxStyle(el)}>{el.label}</div>;
   }
@@ -460,7 +587,7 @@ function borderCss(l: { color: string; widthPt: number } | undefined): string {
   return l ? `${l.widthPt}px solid ${l.color}` : "1px solid rgba(0,0,0,0.15)";
 }
 
-function Text({ body }: { body: TextBody }) {
+function Text({ body, onJumpSlide }: { body: TextBody; onJumpSlide?: (i: number) => void }) {
   const [l, t, r, b] = body.insetsPt;
   return (
     <div
@@ -472,14 +599,36 @@ function Text({ body }: { body: TextBody }) {
         writingMode: body.vertical ? "vertical-rl" : undefined,
       }}
     >
-      {body.paragraphs.map((p, i) => <Para key={i} p={p} />)}
+      {body.paragraphs.map((p, i) => <Para key={i} p={p} onJumpSlide={onJumpSlide} />)}
     </div>
   );
 }
 
 const FONT_FALLBACK = ', "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif';
+const METRIC_FONT_CLONES: Record<string, string> = {
+  calibri: '"Carlito"',
+  "calibri light": '"Carlito"',
+  cambria: '"Caladea"',
+  arial: '"Liberation Sans"',
+  "times new roman": '"Liberation Serif"',
+  "courier new": '"Liberation Mono"',
+  consolas: '"Liberation Mono"',
+  "ms gothic": '"Noto Sans CJK JP"',
+  "yu gothic": '"Noto Sans CJK JP"',
+  meiryo: '"Noto Sans CJK JP"',
+  simsun: '"Noto Sans CJK SC"',
+  simhei: '"Noto Sans CJK SC"',
+  "microsoft yahei": '"Noto Sans CJK SC"',
+  "malgun gothic": '"Noto Sans CJK KR"',
+};
 
-function Para({ p }: { p: Paragraph }) {
+function fontFamilyFor(font: string | undefined): string | undefined {
+  if (!font) return undefined;
+  const clone = METRIC_FONT_CLONES[font.toLowerCase()];
+  return clone ? `"${font}", ${clone}${FONT_FALLBACK}` : `"${font}"${FONT_FALLBACK}`;
+}
+
+function Para({ p, onJumpSlide }: { p: Paragraph; onJumpSlide?: (i: number) => void }) {
   const first = p.runs.find((r) => r.text) ?? p.runs[0];
   const size = first?.sizePt ?? p.endSizePt ?? 18;
   return (
@@ -498,7 +647,28 @@ function Para({ p }: { p: Paragraph }) {
       {p.bullet && <span className="slide-bullet" style={{ width: size * 0.9, marginLeft: -size * 0.9, color: first?.color }}>{p.bullet}</span>}
       {p.runs.length === 0 ? "​" : p.runs.map((r, i) =>
         r.isBreak ? <br key={i} /> : (
-          safePptxLink(r.link) ? (
+          r.linkSlide !== undefined && onJumpSlide ? (
+            <button
+              key={i}
+              type="button"
+              className="slide-jump-link"
+              onClick={(e) => {
+                e.stopPropagation();
+                onJumpSlide(r.linkSlide!);
+              }}
+              style={{
+                fontSize: r.sizePt,
+                fontWeight: r.bold ? 700 : undefined,
+                fontStyle: r.italic ? "italic" : undefined,
+                color: r.color ?? "var(--accent, #1a73e8)",
+                fontFamily: fontFamilyFor(r.font),
+                textDecoration: [r.underline !== false ? "underline" : "", r.strike ? "line-through" : ""].join(" ").trim() || "underline",
+                verticalAlign: r.baseline ? (r.baseline > 0 ? "super" : "sub") : undefined,
+              }}
+            >
+              {r.text}
+            </button>
+          ) : safePptxLink(r.link) ? (
             <a
               key={i}
               href={safePptxLink(r.link)}
@@ -510,7 +680,7 @@ function Para({ p }: { p: Paragraph }) {
                 fontWeight: r.bold ? 700 : undefined,
                 fontStyle: r.italic ? "italic" : undefined,
                 color: r.color ?? "var(--accent, #1a73e8)",
-                fontFamily: r.font ? `"${r.font}"${FONT_FALLBACK}` : undefined,
+                fontFamily: fontFamilyFor(r.font),
                 textDecoration: [r.underline !== false ? "underline" : "", r.strike ? "line-through" : ""].join(" ").trim() || "underline",
                 verticalAlign: r.baseline ? (r.baseline > 0 ? "super" : "sub") : undefined,
               }}
@@ -524,9 +694,9 @@ function Para({ p }: { p: Paragraph }) {
                 fontSize: r.sizePt,
                 fontWeight: r.bold ? 700 : undefined,
                 fontStyle: r.italic ? "italic" : undefined,
-                color: r.color,
-                fontFamily: r.font ? `"${r.font}"${FONT_FALLBACK}` : undefined,
-                textDecoration: [r.underline ? "underline" : "", r.strike ? "line-through" : ""].join(" ").trim() || undefined,
+                color: r.color ?? (r.linkSlide !== undefined ? "var(--accent, #1a73e8)" : undefined),
+                fontFamily: fontFamilyFor(r.font),
+                textDecoration: [r.underline || r.linkSlide !== undefined ? "underline" : "", r.strike ? "line-through" : ""].join(" ").trim() || undefined,
                 verticalAlign: r.baseline ? (r.baseline > 0 ? "super" : "sub") : undefined,
               }}
             >

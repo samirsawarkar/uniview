@@ -220,7 +220,7 @@ describe("defaultDriveLookup", () => {
 
 /**
  * Deterministic stand-ins for the PowerShell (Get-CimInstance) drive lookups on Windows. The real
- * lookups have a 3s fail-closed timeout, which a busy CI runner can exceed, so these tests inject a
+ * lookups have a fail-closed timeout, which a busy CI runner can exceed, so these tests inject a
  * lister that reports the temp drive as fixed. The device-binding check itself stays real: the
  * opened handle's device id is still compared with a real stat of the drive root.
  */
@@ -416,6 +416,46 @@ describe("openAgentPath with injected fakes", () => {
     expect(res.code).toBe("network_drive");
     expect(classifyCalls).toEqual(["C", "D"]);
     expect(closeCalls).toBe(1);
+  });
+
+  it("default deadline covers two cold drive lookups that each answer within their own timeout", async () => {
+    // Catches the CI flake where a cold runner's two PowerShell queries (each valid but slow) take
+    // longer than the open deadline, so a local file is wrongly reported as bad_path.
+    vi.useFakeTimers();
+    try {
+      const mockHandle = {
+        close: vi.fn(async () => {}),
+        stat: vi.fn(async () => ({ dev: 10n, ino: 1n, isFile: () => true, size: 100n })),
+      };
+      const mockFs = {
+        open: vi.fn(async () => mockHandle),
+        realpath: { native: vi.fn(async (p: string) => p) },
+        stat: vi.fn(async () => ({ dev: 10n, ino: 1n, isFile: () => true, size: 100n })),
+      };
+
+      const classifyDrive = createDriveClassifier({
+        lookup: () => new Promise<number>((resolve) => setTimeout(() => resolve(3), 4000)),
+      });
+      const isLocalDev = createLocalVolumeClassifier({
+        listDrives: () =>
+          new Promise<any>((resolve) => setTimeout(() => resolve([{ letter: "C", driveType: 3 }]), 4000)),
+        statDev: async () => 10n,
+      });
+
+      const openPromise = openAgentPath("C:\\data\\file.txt", {
+        platform: "win32",
+        fs: mockFs,
+        classifyDrive,
+        isLocalDev,
+      });
+
+      await vi.advanceTimersByTimeAsync(9000);
+      const res = await openPromise;
+      expect(res.ok).toBe(true);
+      if (res.ok) await res.handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closes handle when slow open resolves after timeout expiration", async () => {

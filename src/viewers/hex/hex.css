@@ -1,0 +1,216 @@
+/* Hex viewer (HxD-style dump). New rules only; overrides the shared .hex dump rule at higher specificity. */
+
+.hex-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.hex-viewer .hex-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.hex-viewer .hex-search input[type="search"] {
+  min-width: 12rem;
+  flex: 0 1 20rem;
+}
+
+.hex-viewer .hex-search select,
+.hex-goto,
+.hex-copy select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+  padding: 0 4px;
+}
+
+.hex-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.hex-viewer .hex-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.hex-dump {
+  position: relative;
+  font: 12.5px/20px var(--mono);
+  color: var(--fg);
+  /* The row window is absolutely placed; the dump only carries the scroll height. */
+  min-height: 100%;
+}
+
+.hex-window {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+.hex-viewer .hex-row {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  white-space: nowrap;
+}
+
+.hex-off {
+  color: var(--fg-2);
+  padding: 0 14px 0 16px;
+  user-select: none;
+}
+
+.hex-bytes,
+.hex-ascii {
+  display: flex;
+  align-items: center;
+}
+
+.hex-byte,
+.hex-char {
+  display: inline-block;
+  text-align: center;
+  cursor: text;
+  border-radius: 2px;
+}
+
+.hex-byte {
+  width: 2.2ch;
+}
+
+.hex-byte.half {
+  margin-right: 1ch;
+}
+
+.hex-ascii {
+  margin-left: 1.4ch;
+  padding-left: 1ch;
+  border-left: 1px solid var(--line);
+  color: var(--fg-2);
+}
+
+.hex-char {
+  width: 1ch;
+}
+
+.hex-viewer .hex-byte.is-hover,
+.hex-viewer .hex-char.is-hover {
+  background: var(--bg-3);
+  color: var(--fg);
+}
+
+.hex-viewer .hex-byte.is-selection,
+.hex-viewer .hex-char.is-selection {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.hex-viewer .hex-byte.is-caret,
+.hex-viewer .hex-char.is-caret {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.hex-viewer .hex-byte.is-hit,
+.hex-viewer .hex-char.is-hit {
+  box-shadow: inset 0 0 0 1px var(--warn-fg);
+}
+
+.hex-unreadable {
+  margin: 4px 16px;
+  padding: 6px 10px;
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+  border-radius: 6px;
+}
+
+.hex-empty {
+  margin: 24px 16px;
+}
+
+.hex-status {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font: 12px/18px var(--mono);
+  flex-wrap: wrap;
+}
+
+.hex-status .hex-copy {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-2);
+}
+
+.hex-inspector {
+  width: 260px;
+  flex: none;
+  border-left: 1px solid var(--line);
+  background: var(--bg-2);
+  overflow: auto;
+  padding: 8px 12px 16px;
+  font-size: 12px;
+}
+
+.hex-inspector-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.hex-inspector h3 {
+  margin: 10px 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-2);
+}
+
+.hex-inspector dl {
+  margin: 0;
+}
+
+.hex-inspect-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  padding: 1px 0;
+}
+
+.hex-inspect-row dt {
+  color: var(--fg-2);
+}
+
+.hex-inspect-row dd {
+  margin: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
+@media (max-width: 700px) {
+  .hex-inspector {
+    display: none;
+  }
+}

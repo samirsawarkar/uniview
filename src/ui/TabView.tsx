@@ -1,8 +1,9 @@
-import { Component, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { DETECT_HEAD_BYTES, classifyZipEntries, detect, extOf } from "../core/detect";
 import { describeError, isAbort, ViewerError } from "../core/errors";
 import type { Detection, FileSource, FormatKind } from "../core/types";
-import { listZip } from "../core/zip";
+import { readZipEntryNamesFromSource } from "../core/zip";
+import { getBridge } from "../shells";
 import { HexViewer, TextViewer, VIEWERS } from "../viewers/registry";
 import { Loading } from "../viewers/common";
 
@@ -22,6 +23,21 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   const [override, setOverride] = useState<FormatKind | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [started] = useState(() => performance.now());
+  // Stable while this tab shows an image, so ImageViewer does not re-list the folder on every render.
+  const viewerKind = override ?? detection?.kind;
+  const getSiblings = useMemo(
+    () =>
+      viewerKind === "image"
+        ? async (s: FileSource) => {
+            if (s.remote) return [s];
+            const media = getBridge().media;
+            if (!media) return [s];
+            const list = await media.siblings(s).catch(() => []);
+            return list.length > 0 ? list : [s];
+          }
+        : undefined,
+    [viewerKind],
+  );
 
   useEffect(() => {
     const isAgent = Boolean(propDetection && (propDetection.kind === "viewspec" || propDetection.kind === "receipt"));
@@ -35,10 +51,10 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
         let d = detect(source.name, head, source.mimeHint);
         // ZIPs written with data descriptors hide their part names from the head; check the central directory.
         if (d.kind === "zip" && source.size > 0 && source.size < 512 * 1024 * 1024) {
-          const bytes = await source.readAll(ctrl.signal);
           let kind: FormatKind | null = null;
           try {
-            kind = classifyZipEntries(listZip(bytes).map((e) => e.name));
+            const names = await readZipEntryNamesFromSource(source, ctrl.signal);
+            kind = classifyZipEntries(names, head);
           } catch {
             /* damaged archive: the ZIP viewer reports it and offers text/hex */
           }
@@ -68,7 +84,7 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   return (
     <ViewerBoundary key={`${source.id}:${kind}`} source={source} onFallback={setOverride} fallbackUsed={override}>
       <Suspense fallback={<Loading />}>
-        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} />
+        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} {...(getSiblings ? { getSiblings } : {})} />
       </Suspense>
     </ViewerBoundary>
   );

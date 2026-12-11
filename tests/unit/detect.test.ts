@@ -43,6 +43,25 @@ describe("detect by signature", () => {
     expect(heic.label).toMatch(/HEIC/);
   });
 
+  it("recognises .ttc/.otc collections by extension and ttcf signature", () => {
+    const ttcf = new Uint8Array([0x74, 0x74, 0x63, 0x66, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02]);
+    expect(detect("Fonts.ttc", ttcf).kind).toBe("font");
+    expect(detect("Fonts.otc", ttcf).kind).toBe("font");
+    const noExt = detect("noext", ttcf);
+    expect(noExt.kind).toBe("font");
+    expect(noExt.by).toBe("signature");
+  });
+
+  it("recognises .ttc/.otc by extension when the head has no ttcf signature", () => {
+    for (const name of ["Fonts.ttc", "Fonts.otc", "FONTS.TTC"]) {
+      const d = detect(name, new Uint8Array(0));
+      expect(d.kind).toBe("font");
+      expect(d.by).toBe("extension");
+    }
+    const truncated = detect("Fonts.ttc", bytes(0x00, 0x01, 0x00, 0x00, 0x00, 0x05));
+    expect(truncated.kind).toBe("font");
+  });
+
   it("lets the signature win over a wrong extension", () => {
     const d = detect("photo.pdf", bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a));
     expect(d.kind).toBe("image");
@@ -56,6 +75,63 @@ describe("detect by signature", () => {
     const code = detect("app.ts", text("export const x: number = 1;\n"));
     expect(code.kind).toBe("text");
     expect(code.language).toBe("typescript");
+  });
+
+  it("splits camera .ts/.mts/.m2ts video from TypeScript sources by content", () => {
+    // 188-byte transport stream packets (plain TS).
+    const ts188 = new Uint8Array(400);
+    ts188[0] = ts188[188] = ts188[376] = 0x47;
+    // 192-byte packets with the sync byte at offset 4: what AVCHD/Blu-ray cameras write.
+    const m2ts = new Uint8Array(400);
+    m2ts[4] = m2ts[196] = m2ts[388] = 0x47;
+
+    for (const name of ["clip.ts", "clip.mts", "clip.m2ts"]) expect(detect(name, ts188).kind, name).toBe("video");
+    for (const name of ["clip.mts", "clip.m2ts"]) expect(detect(name, m2ts).kind, name).toBe("video");
+
+    for (const name of ["mod.mts", "mod.ts"]) {
+      const code = detect(name, text("export const x: number = 1;\n"));
+      expect(code.kind, name).toBe("text");
+      expect(code.language, name).toBe("typescript");
+    }
+  });
+
+  it("keeps TypeScript with 'G' at offsets 4, 196 and 388 out of the video branch", () => {
+    // Three 0x47 bytes at the 192-byte packet offsets were enough to call this video; the bytes are
+    // printable source, so the sync pattern is a coincidence.
+    const filler = text("export const grid: number[][] = [[1, 2], [3, 4]];\n");
+    const source = new Uint8Array(600);
+    for (let i = 0; i < source.length; i++) source[i] = filler[i % filler.length]!;
+    source[4] = source[196] = source[388] = 0x47;
+    for (const name of ["src/main.ts", "src/main.mts", "src/main"]) {
+      expect(detect(name, source).kind, name).toBe("text");
+    }
+  });
+
+  it("needs five packets before trusting a transport-stream sync pattern", () => {
+    // 800 bytes has room for 5 x 188-byte packets; 3 sync bytes are not a stream.
+    for (const stride of [188, 192]) {
+      const b = new Uint8Array(800);
+      const start = stride === 188 ? 0 : 4;
+      b[start] = b[start + stride] = b[start + stride * 2] = 0x47;
+      expect(detect("clip", b).kind, `${stride}`).not.toBe("video");
+      b[start + stride * 3] = b[start + stride * 4] = 0x47;
+      expect(detect("clip", b).kind, `${stride}`).toBe("video");
+    }
+  });
+
+  it("ignores a sync pattern in a buffer shorter than three packets", () => {
+    // 188-byte packets: one packet, and two packets (a third sync byte would need 377 bytes).
+    for (const [len, syncs] of [[188, [0]], [376, [0, 188]]] as const) {
+      const b = new Uint8Array(len);
+      for (const at of syncs) b[at] = 0x47;
+      expect(detect("clip", b).kind, `188/${len}`).not.toBe("video");
+    }
+    // 192-byte packets starting at offset 4: one packet, and two packets (388 bytes).
+    for (const [len, syncs] of [[196, [4]], [388, [4, 196]]] as const) {
+      const b = new Uint8Array(len);
+      for (const at of syncs) b[at] = 0x47;
+      expect(detect("clip", b).kind, `192/${len}`).not.toBe("video");
+    }
   });
 });
 

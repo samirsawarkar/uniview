@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { loadRecents, rememberRecent, forgetRecent } from "../../src/ui/recents";
+import { recentPinKey, savePinned } from "../../src/ui/tabs/pinned";
 
 describe("recents", () => {
   beforeEach(() => {
@@ -87,5 +88,17 @@ describe("recents", () => {
     const remaining = loadRecents();
     expect(remaining).toHaveLength(2);
     expect(remaining.some((r) => r.remote)).toBe(false);
+  });
+
+  it("keeps a pinned recent even when more than 50 newer files are opened", () => {
+    savePinned([recentPinKey({ name: "old.png", path: "C:\\old.png" })]);
+    rememberRecent({ name: "old.png", path: "C:\\old.png", size: 1 });
+    for (let i = 0; i < 60; i += 1) {
+      rememberRecent({ name: `f${i}.png`, path: `C:\\f${i}.png`, size: 1 });
+    }
+
+    const list = loadRecents();
+    expect(list.some((r) => r.name === "old.png")).toBe(true);
+    expect(list.filter((r) => r.name !== "old.png")).toHaveLength(50);
   });
 });

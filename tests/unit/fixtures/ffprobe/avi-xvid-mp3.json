@@ -1,0 +1,30 @@
+{
+  "streams": [
+    {
+      "index": 0,
+      "codec_name": "mpeg4",
+      "codec_tag_string": "XVID",
+      "codec_type": "video",
+      "profile": "Advanced Simple Profile",
+      "width": 720,
+      "height": 480,
+      "pix_fmt": "yuv420p",
+      "r_frame_rate": "25/1",
+      "avg_frame_rate": "25/1",
+      "disposition": { "default": 0, "attached_pic": 0 }
+    },
+    {
+      "index": 1,
+      "codec_name": "mp3",
+      "codec_type": "audio",
+      "channels": 2,
+      "disposition": { "default": 0 }
+    }
+  ],
+  "chapters": [],
+  "format": {
+    "filename": "clip.avi",
+    "format_name": "avi",
+    "duration": "45.200000"
+  }
+}

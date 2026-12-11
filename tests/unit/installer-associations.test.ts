@@ -6,8 +6,10 @@ const EXPECTED_EXTENSIONS = [
   "pdf", "docx", "docm", "dotx", "xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv",
   "pptx", "pptm", "ppsx", "potx", "epub", "md", "markdown", "png", "jpg", "jpeg",
   "gif", "webp", "bmp", "svg", "tif", "tiff", "avif", "ico", "mp4", "m4v", "mov",
-  "webm", "mkv", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "zip",
-  "cbz", "json", "txt", "log", "ttf", "otf", "woff", "woff2",
+  "webm", "mkv", "ogv", "mpeg", "mpg", "avi", "wmv", "flv", "3gp", "3g2", "m2ts", "mts",
+  "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac",
+  "wave", "oga", "weba", "wma", "aiff", "aif", "amr", "zip",
+  "cbz", "json", "txt", "log", "ttf", "otf", "woff", "woff2", "doc", "ppt",
 ];
 
 describe("installer: Windows file associations in build/installer.nsh", () => {
@@ -17,7 +19,11 @@ describe("installer: Windows file associations in build/installer.nsh", () => {
 
     const installMatch = content.match(/!macro customInstall([\s\S]*?)!macroend/);
     expect(installMatch, "build/installer.nsh must contain customInstall macro").toBeTruthy();
-    const installBody = installMatch![1]!;
+    // customInstall registers each extension through one macro; expand its body once per !insertmacro call.
+    const macro = content.match(/!macro UniViewRegisterExt EXT FAMILY TYPE_NAME([\s\S]*?)!macroend/);
+    expect(macro, "build/installer.nsh must define the UniViewRegisterExt macro").toBeTruthy();
+    const calls = [...installMatch![1]!.matchAll(/!insertmacro UniViewRegisterExt (\S+)/g)].map((c) => c[1]!);
+    const installBody = calls.map((ext) => macro![1]!.replaceAll("${EXT}", ext)).join("\n");
 
     const uninstallMatch = content.match(/!macro customUnInstall([\s\S]*?)!macroend/);
     expect(uninstallMatch, "build/installer.nsh must contain customUnInstall macro").toBeTruthy();
@@ -58,7 +64,37 @@ describe("installer: Windows file associations in build/installer.nsh", () => {
       uninstalledProgIds.add(m[1]!.toLowerCase());
     }
 
-    expect(EXPECTED_EXTENSIONS.length).toBe(51);
+    expect(EXPECTED_EXTENSIONS.length).toBe(69);
+
+    // Older per-user builds left UniView.Document in .ext\OpenWithProgids; both hives must be
+    // cleaned on install and uninstall, or Windows keeps offering a dead ProgID.
+    const legacyCleanup = (body: string): Map<string, Set<string>> => {
+      const re = /DeleteRegValue (HKCU|HKLM) "Software\\Classes\\\.([a-zA-Z0-9]+)\\OpenWithProgids" "UniView\.Document"/g;
+      const seen = new Map<string, Set<string>>();
+      let c: RegExpExecArray | null;
+      while ((c = re.exec(body)) !== null) {
+        const ext = c[2]!.toLowerCase();
+        const hives = seen.get(ext) ?? new Set<string>();
+        hives.add(c[1]!);
+        seen.set(ext, hives);
+      }
+      return seen;
+    };
+
+    for (const [macroName, body] of [
+      ["customInstall", installMatch![1]!],
+      ["customUnInstall", uninstallBody],
+    ] as const) {
+      const cleaned = legacyCleanup(body);
+      for (const ext of EXPECTED_EXTENSIONS) {
+        expect(
+          [...(cleaned.get(ext) ?? new Set<string>())].sort(),
+          `Extension .${ext} must have the stale UniView.Document OpenWithProgids value deleted from HKCU and HKLM in ${macroName}`
+        ).toEqual(["HKCU", "HKLM"]);
+      }
+      expect(body, macroName).toContain('DeleteRegKey HKCU "Software\\Classes\\UniView.Document"');
+      expect(body, macroName).toContain('DeleteRegKey HKLM "Software\\Classes\\UniView.Document"');
+    }
 
     for (const ext of EXPECTED_EXTENSIONS) {
       expect(

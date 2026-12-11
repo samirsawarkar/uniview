@@ -63,7 +63,7 @@ test.describe("viewspec viewer e2e", () => {
 
     // "Open as JSON" switches this tab to the JSON viewer (TabView's override).
     await page.getByRole("button", { name: "Open as JSON" }).click();
-    await expect(page.getByTestId("json-tree")).toBeVisible();
+    await expect(page.getByRole("tree", { name: "JSON tree" })).toBeVisible();
     await expect(page.locator("text=This view could not be shown")).toHaveCount(0);
   });
 });

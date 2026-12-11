@@ -17,15 +17,26 @@
     {
       "from": "build/uniview-mcp.cmd",
       "to": "uniview-mcp.cmd"
+    },
+    {
+      "from": "build/filetypes",
+      "to": "filetypes"
     }
   ],
   "asar": true,
   "npmRebuild": false,
+  "beforePack": "./scripts/check-ffmpeg.mjs",
   "electronLanguages": [
     "en-US"
   ],
   "win": {
     "icon": "build/icon.ico",
+    "extraResources": [
+      {
+        "from": "vendor/ffmpeg/win-x64",
+        "to": "ffmpeg"
+      }
+    ],
     "target": [
       {
         "target": "nsis",

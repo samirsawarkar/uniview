@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ReviewTab from "../../src/viewers/ReviewTab";
 import ReceiptViewer from "../../src/viewers/ReceiptViewer";
-import { createElectronBridge } from "../../src/shells/electron";
+import { toSource } from "../../src/shells/electron";
 import type { FileSource } from "../../src/core/types";
 import type { Receipt } from "../../shared/receipt.d.mts";
 
@@ -21,12 +21,16 @@ const REVIEW_ID = "0123456789abcdef0123456789abcdef";
 async function makeSource(receipt: Receipt, opts: { remote?: boolean; token?: boolean } = {}): Promise<FileSource> {
   const bytes = new TextEncoder().encode(JSON.stringify(receipt));
   (window as any).uniview = {
-    openPath: async (p: string) => ({ token: TOKEN, name: "task.receipt.json", path: p, size: bytes.byteLength }),
     readRange: async (_t: string, s: number, e: number) => bytes.buffer.slice(s, e),
     share: {},
     remotePost: async () => ({ status: 200, body: new Uint8Array() }),
   };
-  const granted = await createElectronBridge().openPath!("/test/task.receipt.json");
+  const granted = toSource({
+    token: TOKEN,
+    name: "task.receipt.json",
+    path: "/test/task.receipt.json",
+    size: bytes.byteLength,
+  });
   if (opts.token === false) {
     // Same file, but a source that never came from a grant.
     const { readAll, readRange, url, release } = granted;

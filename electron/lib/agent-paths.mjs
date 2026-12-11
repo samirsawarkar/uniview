@@ -16,6 +16,13 @@ export const MAX_AGENT_PATH = 4096;
 export const MAX_AGENT_FILE_BYTES = 4 * 1024 ** 3; // 4 GiB = 4,294,967,296 bytes
 export const MAX_AGENT_HANDLES = 256;
 
+// A cold PowerShell/WMI query on a busy machine can take seconds; a timeout here fails closed. These
+// leave room for that cold start (the unit tests used to work around 3s being exceeded on CI).
+const LOOKUP_TIMEOUT_MS = 6000;
+// One open does two lookups (drive letter, then the opened handle's volume), so its deadline must be
+// larger than their sum plus the filesystem work, or a slow-but-valid answer is thrown away.
+const OPEN_DEADLINE_MS = 15000;
+
 export const NETWORK_FS_TYPES = new Set([
   "nfs",
   "nfs4",
@@ -130,7 +137,7 @@ export async function defaultDriveLookup(letter) {
     execFile(
       powershellPath(),
       ["-NoProfile", "-NonInteractive", "-Command", cmd],
-      { timeout: 3000 },
+      { timeout: LOOKUP_TIMEOUT_MS },
       (error, stdout) => {
         if (error) {
           resolve(null);
@@ -151,14 +158,14 @@ export async function defaultDriveLookup(letter) {
  * @param {function} [options.lookup=defaultDriveLookup] - Lookup function resolving numeric DriveType or null.
  * @param {function} [options.now=Date.now] - Clock function.
  * @param {number} [options.ttlMs=60000] - Cache TTL in milliseconds.
- * @param {number} [options.timeoutMs=3000] - Lookup timeout in milliseconds.
+ * @param {number} [options.timeoutMs=6000] - Lookup timeout in milliseconds (cold PowerShell).
  * @returns {function(string): Promise<"allowed" | "rejected">}
  */
 export function createDriveClassifier({
   lookup = defaultDriveLookup,
   now = Date.now,
   ttlMs = 60_000,
-  timeoutMs = 3000,
+  timeoutMs = LOOKUP_TIMEOUT_MS,
 } = {}) {
   /** @type {Map<string, { outcome: "allowed" | "rejected", expiresAt: number }>} */
   const cache = new Map();
@@ -448,7 +455,7 @@ export async function defaultListDrives() {
     execFile(
       powershellPath(),
       ["-NoProfile", "-NonInteractive", "-Command", cmd],
-      { timeout: 3000 },
+      { timeout: LOOKUP_TIMEOUT_MS },
       (error, stdout) => {
         if (error) {
           reject(error);
@@ -488,7 +495,7 @@ export async function defaultListDrives() {
  * @param {function} [options.statDev=defaultStatDev]
  * @param {function} [options.now=Date.now]
  * @param {number} [options.ttlMs=60000]
- * @param {number} [options.timeoutMs=3000]
+ * @param {number} [options.timeoutMs=6000]
  * @returns {function(bigint): Promise<boolean>}
  */
 export function createLocalVolumeClassifier({
@@ -496,7 +503,7 @@ export function createLocalVolumeClassifier({
   statDev = defaultStatDev,
   now = Date.now,
   ttlMs = 60_000,
-  timeoutMs = 3000,
+  timeoutMs = LOOKUP_TIMEOUT_MS,
 } = {}) {
   let cachedResult = null;
   let expiresAt = 0;
@@ -639,13 +646,13 @@ export async function getForbiddenDevs(fs = fsPromises) {
  * @param {function} [deps.isNetworkDev]
  * @param {function} [deps.readMounts]
  * @param {function} [deps.statDev]
- * @param {number} [deps.timeoutMs=5000]
+ * @param {number} [deps.timeoutMs=15000]
  * @returns {Promise<{ ok: true, handle: any, canonical: string, size: number, dev: bigint, ino: bigint } | { ok: false, code: string, reason: string }>}
  */
 export async function openAgentPath(path, deps = {}) {
   const platform = deps.platform ?? process.platform;
   const fs = deps.fs ?? fsPromises;
-  const timeoutMs = deps.timeoutMs ?? 5000;
+  const timeoutMs = deps.timeoutMs ?? OPEN_DEADLINE_MS;
   const classifyDrive = deps.classifyDrive ?? defaultDriveClassifierInstance;
 
   // 1. Validate path string rules 1 and 2
@@ -934,6 +941,18 @@ export class AgentGrantStore {
       return undefined;
     }
     return entry;
+  }
+
+  /**
+   * Whether any open scope holds a grant for this canonical path (case-insensitive on Windows).
+   * @param {string} path
+   * @returns {boolean}
+   */
+  hasPath(path) {
+    const key = (p) => (process.platform === "win32" ? String(p).toLowerCase() : String(p));
+    const want = key(path);
+    for (const entry of this.#byToken.values()) if (key(entry.canonical) === want) return true;
+    return false;
   }
 
   /**
