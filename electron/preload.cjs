@@ -19,6 +19,20 @@ const windowSession = {
   restore: process.argv.includes("--uniview-restore-session"),
 };
 
+/** Resolve real OS File handles here, in the isolated world; a File the page builds in JS has no disk path. */
+function pathsFromFiles(files) {
+  const paths = [];
+  for (const file of Array.isArray(files) ? files : []) {
+    try {
+      const p = webUtils.getPathForFile(file);
+      if (p) paths.push(p);
+    } catch {
+      // not a real OS file: it contributes no path, and main refuses an empty list
+    }
+  }
+  return paths.slice(0, 100);
+}
+
 ipcRenderer.on("open-files", (_e, files) => {
   if (!Array.isArray(files)) return;
   if (!listeners.size) queued.push(files);
@@ -63,8 +77,8 @@ ipcRenderer.on("view:theme", (_e, theme) => {
 
 contextBridge.exposeInMainWorld("uniview", {
   pickFiles: () => ipcRenderer.invoke("uniview:pick"),
-  openPath: (path) => ipcRenderer.invoke("uniview:open-path", String(path)),
   restoreSession: (id) => ipcRenderer.invoke("uniview:session-restore", String(id)),
+  openRecent: (id) => ipcRenderer.invoke("uniview:open-recent", String(id)),
   openToken: (token) => ipcRenderer.invoke("uniview:open-token", String(token)),
   sessionMissing: (ids) =>
     ipcRenderer.invoke("uniview:session-missing", Array.isArray(ids) ? ids.map(String).slice(0, 50) : []),
@@ -137,19 +151,11 @@ contextBridge.exposeInMainWorld("uniview", {
     pickSubtitle: () => ipcRenderer.invoke("media:pick-subtitle"),
   },
   tabClosed: (scopeId) => ipcRenderer.send("uniview:tab-closed", String(scopeId)),
+  /** Open one real OS File; main refuses the empty path a page-built File yields. */
+  openFile: (file) => ipcRenderer.invoke("uniview:drop", pathsFromFiles([file])),
+
   /** Turn real OS-dropped File handles into recorded opens; the preload, not the renderer, resolves paths. */
-  openDropped: (files) => {
-    const paths = [];
-    for (const file of Array.isArray(files) ? files : []) {
-      try {
-        const p = webUtils.getPathForFile(file);
-        if (p) paths.push(p);
-      } catch {
-        // not a real OS file: it contributes no path
-      }
-    }
-    return ipcRenderer.invoke("uniview:drop", paths.slice(0, 100));
-  },
+  openDropped: (files) => ipcRenderer.invoke("uniview:drop", pathsFromFiles(files)),
   onOpenFiles: (cb) => {
     if (typeof cb !== "function") return () => {};
     listeners.add(cb);

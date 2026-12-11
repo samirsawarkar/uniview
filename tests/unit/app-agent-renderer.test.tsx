@@ -397,11 +397,13 @@ describe("Packet P17c-3: App wiring and agent renderer findings", () => {
         openFilesCb = cb;
         return () => {};
       }),
-      openPath: vi.fn(async (p: string) => ({
+      // A reopen re-grants through main's session record (the renderer never names a path).
+      restoreSession: vi.fn(async () => ({
         token: isPng ? "tok-png" : "tok-text",
         name: "extensionless_note",
-        path: p,
+        path: "/path/to/extensionless_note",
         size: isPng ? pngHeader.byteLength : textContent.byteLength,
+        restoreId: "r".repeat(32),
       })),
       readRange: vi.fn(async (token: string, start: number, end: number) => {
         const bytes = token === "tok-png" || isPng ? pngHeader : textContent;
@@ -426,6 +428,7 @@ describe("Packet P17c-3: App wiring and agent renderer findings", () => {
             name: "extensionless_note",
             path: "/path/to/extensionless_note",
             size: textContent.byteLength,
+            restoreId: "r".repeat(32),
           },
         ]);
       });

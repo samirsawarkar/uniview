@@ -49,7 +49,6 @@ interface Tab {
 /** Ctrl+Shift+T keeps the 10 most recently closed tabs. */
 type ClosedEntry =
   | { kind: "page"; page: Page }
-  | { kind: "path"; path: string }
   | { kind: "reopen"; reopen: () => Promise<FileSource>; name: string };
 
 const homeTab = (): Tab => ({ id: `home-${Math.random().toString(36).slice(2)}`, source: null });
@@ -231,7 +230,6 @@ export function App() {
     if (tab.page) entry = { kind: "page", page: tab.page };
     // Reopen through the shell so the file keeps its restore id (and agent files their scope).
     else if (tab.source && !tab.source.remote && tab.source.reopen) entry = { kind: "reopen", reopen: tab.source.reopen, name: tab.source.name };
-    else if (tab.source && !tab.source.remote && !tab.scopeId && tab.source.path) entry = { kind: "path", path: tab.source.path };
     if (!entry) return;
     closedTabs.current = [entry, ...closedTabs.current].slice(0, 10);
   }, []);
@@ -316,22 +314,6 @@ export function App() {
     }
   }, [bridge, openFiles]);
 
-  const openPath = useCallback(async (path: string) => {
-    if (!bridge.openPath) return;
-    try {
-      openFiles([await bridge.openPath(path)]);
-      setMissingPaths((prev) => {
-        if (!prev.has(path)) return prev;
-        const next = new Set(prev);
-        next.delete(path);
-        return next;
-      });
-    } catch (err) {
-      setMissingPaths((prev) => (prev.has(path) ? prev : new Set(prev).add(path)));
-      setNotice(`Could not open ${path}: ${(err as Error).message}`);
-    }
-  }, [bridge, openFiles]);
-
   const reopenClosed = useCallback(async () => {
     const entry = closedTabs.current.shift();
     if (!entry) return;
@@ -339,16 +321,12 @@ export function App() {
       openPage(entry.page);
       return;
     }
-    if (entry.kind === "path") {
-      await openPath(entry.path);
-      return;
-    }
     try {
       openFiles([await entry.reopen()]);
     } catch (err) {
       setNotice(`Could not reopen ${entry.name}: ${(err as Error).message}`);
     }
-  }, [openFiles, openPage, openPath]);
+  }, [openFiles, openPage]);
 
   const reopenRecent = useCallback(async (r: Recent) => {
     if (r.remote) {
@@ -360,19 +338,25 @@ export function App() {
       });
       return;
     }
-    if (r.path) {
-      // A recent main handed an id for reopens through the main-owned record; the id is opaque, not a path.
-      if (r.restoreId && bridge.restoreSession) {
-        try {
-          openFiles([await bridge.restoreSession(r.restoreId)]);
-          return;
-        } catch {
-          /* the record forgot it or the file is gone: fall back to a path open below */
-        }
-      }
-      void openPath(r.path);
+    // Main owns the record: the renderer can name a recent only by the opaque id main handed out.
+    if (!r.restoreId || !bridge.openRecent) {
+      setNotice(`Could not reopen ${r.name}: open it again from Open.`);
+      return;
     }
-  }, [bridge, hosts, openFiles, openPath]);
+    try {
+      openFiles([await bridge.openRecent(r.restoreId)]);
+      setMissingPaths((prev) => {
+        if (!r.path || !prev.has(r.path)) return prev;
+        const next = new Set(prev);
+        next.delete(r.path);
+        return next;
+      });
+    } catch (err) {
+      const failedPath = r.path;
+      if (failedPath) setMissingPaths((prev) => (prev.has(failedPath) ? prev : new Set(prev).add(failedPath)));
+      setNotice(`Could not reopen ${r.name}: ${(err as Error).message}`);
+    }
+  }, [bridge, hosts, openFiles]);
 
   const reloadActiveTab = useCallback(async () => {
     if (!active.source?.reopen) return;
@@ -796,7 +780,13 @@ export function App() {
       dragDepth.current = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (bridge.openDropped) {
+      if (files.length === 1 && bridge.openFile) {
+        // Desktop: the preload resolves the real OS path; main refuses a File the page built in JS.
+        void bridge.openFile(files[0]!).then(
+          (s) => openFiles(s),
+          (err: Error) => setNotice(err.message)
+        );
+      } else if (bridge.openDropped) {
         // Desktop: the preload resolves real OS paths with webUtils and main records them as user opens.
         void bridge.openDropped(files).then(
           (s) => openFiles(s.length ? s : files.map((f) => blobSource(f, f.name))),
@@ -862,16 +852,12 @@ export function App() {
 
   const duplicateTab = useCallback((id: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);
-    if (!tab?.source || tab.source.remote || tab.scopeId) return;
-    if (tab.source.reopen) {
-      void tab.source.reopen().then(
-        (fresh) => openFiles([fresh], true, true),
-        (err: Error) => setNotice(`Could not duplicate ${tab.source!.name}: ${err.message}`)
-      );
-      return;
-    }
-    if (tab.source.path) void openPath(tab.source.path);
-  }, [openFiles, openPath]);
+    if (!tab?.source || tab.source.remote || tab.scopeId || !tab.source.reopen) return;
+    void tab.source.reopen().then(
+      (fresh) => openFiles([fresh], true, true),
+      (err: Error) => setNotice(`Could not duplicate ${tab.source!.name}: ${err.message}`)
+    );
+  }, [openFiles]);
 
   const revealTab = (id: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);
@@ -900,10 +886,9 @@ export function App() {
             active={active}
             tabs={tabs}
             recents={recents}
-            canOpenPath={!!bridge.openPath}
             onPick={pick}
             onSwitch={(id) => { setActiveId(id); setShowOmnibox(false); }}
-            onOpenPath={(p) => { openPath(p); setShowOmnibox(false); }}
+            onOpenRecent={(r) => { void reopenRecent(r); setShowOmnibox(false); }}
             onReveal={active.source && bridge.revealInFolder ? () => bridge.revealInFolder!(active.source!) : undefined}
             onHome={() => { goHome(); setShowOmnibox(false); }}
           />
@@ -959,7 +944,6 @@ export function App() {
             ) : (
               <Home
                 recents={recents}
-                canReopen={!!bridge.openPath}
                 hosts={hosts}
                 canShare={Boolean(hasElectronApi() && bridge.share)}
                 missingPaths={missingPaths}
@@ -1028,14 +1012,13 @@ function omniboxScore(name: string, q: string): number {
   return j === q.length ? 20 : 0;
 }
 
-function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenPath, onReveal, onHome, onAgents }: {
+function Omnibox({ active, tabs, recents, onPick, onSwitch, onOpenRecent, onReveal, onHome, onAgents }: {
   active: Tab;
   tabs: Tab[];
   recents: Recent[];
-  canOpenPath: boolean;
   onPick: () => void;
   onSwitch: (id: string) => void;
-  onOpenPath: (p: string) => void;
+  onOpenRecent: (r: Recent) => void;
   onReveal?: () => void;
   onHome: () => void;
   onAgents?: () => void;
@@ -1049,9 +1032,13 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
         ...tabs
           .filter((t) => t.source)
           .map((t) => ({ kind: "tab" as const, label: t.source!.name, id: t.id, detail: "Open tab" })),
-        ...recents
-          .filter((r) => (canOpenPath ? !!r.path : true))
-          .map((r) => ({ kind: "recent" as const, label: r.name, id: r.path ?? r.name, detail: r.path ?? "Recent" })),
+        ...recents.map((r) => ({
+          kind: "recent" as const,
+          label: r.name,
+          id: r.restoreId ?? r.path ?? r.name,
+          detail: r.path ?? "Recent",
+          recent: r,
+        })),
       ]
         .map((m) => ({ ...m, score: omniboxScore(m.label, q) }))
         .filter((m) => m.score > 0)
@@ -1059,17 +1046,14 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
         .slice(0, 8)
     : [];
   const selectedIndex = Math.min(selected, Math.max(0, matches.length - 1));
-  const looksLikePath = canOpenPath && /^(?:[a-zA-Z]:[\\/]|\/|\\\\|~)/.test(value ?? "");
   const submit = () => {
-    const v = (value ?? "").trim();
-    if (looksLikePath) onOpenPath(v);
-    else if (matches[selectedIndex]) choose(matches[selectedIndex]!);
+    if (matches[selectedIndex]) choose(matches[selectedIndex]!);
     setValue(null);
     (document.activeElement as HTMLElement | null)?.blur();
   };
   const choose = (m: (typeof matches)[number]) => {
     if (m.kind === "tab") onSwitch(m.id);
-    else if (canOpenPath && m.id) onOpenPath(m.id);
+    else onOpenRecent(m.recent);
     setValue(null);
   };
   return (
@@ -1104,7 +1088,7 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
           id="omnibox"
           className="omnibox"
           value={shown}
-          placeholder={canOpenPath ? "Search open tabs and recent files, or paste a file path" : "Search open tabs and recent files"}
+          placeholder="Search open tabs and recent files"
           spellCheck={false}
           autoComplete="off"
           onFocus={(e) => { setValue(""); setSelected(0); requestAnimationFrame(() => e.target.select()); }}
@@ -1124,14 +1108,13 @@ function Omnibox({ active, tabs, recents, canOpenPath, onPick, onSwitch, onOpenP
           aria-label="Address and search"
         />
         {active.detection && value === null && <span className="omni-meta">{active.detection.label} · {formatBytes(active.source?.size ?? -1)}</span>}
-        {(matches.length > 0 || looksLikePath) && value !== null && (
+        {matches.length > 0 && value !== null && (
           <ul className="omni-suggest" role="listbox">
-            {looksLikePath && <li role="option" aria-selected={looksLikePath} onMouseDown={(e) => { e.preventDefault(); submit(); }}><strong>Open</strong> {value}</li>}
             {matches.map((m, i) => (
               <li
                 key={m.kind + m.id}
                 role="option"
-                aria-selected={!looksLikePath && i === selectedIndex}
+                aria-selected={i === selectedIndex}
                 onMouseEnter={() => setSelected(i)}
                 onMouseDown={(e) => { e.preventDefault(); choose(m); }}
               >
@@ -1161,7 +1144,6 @@ function pageTitle(t: Tab, hosts: HostRecord[]): string {
 
 function Home({
   recents,
-  canReopen,
   hosts = [],
   canShare,
   missingPaths,
@@ -1174,7 +1156,6 @@ function Home({
   onOpenSharing,
 }: {
   recents: Recent[];
-  canReopen: boolean;
   hosts?: HostRecord[];
   canShare?: boolean;
   missingPaths?: Set<string>;
@@ -1219,7 +1200,7 @@ function Home({
     const key = recentPinKey(r);
     const pinnedHere = pinned.includes(key);
     const missing = !!r.path && !!missingPaths?.has(r.path);
-    const canOpen = !missing && (!!r.remote || (canReopen && !!r.path));
+    const canOpen = !missing && (!!r.remote || !!r.restoreId);
     return (
       <li key={key} className={`recent-tile${missing ? " missing" : ""}`}>
         <button

@@ -106,11 +106,14 @@ export interface AgentConnectResult {
 /** What electron/preload.cjs exposes on window.uniview. Keep in sync with the preload. */
 export interface ElectronApi {
   pickFiles(): Promise<GrantedFile[]>;
-  openPath(path: string): Promise<GrantedFile>;
+  /** Open a file the main process recorded earlier; the renderer only holds the opaque id. */
+  openRecent?(id: string): Promise<GrantedFile>;
   restoreSession?(id: string): Promise<GrantedFile>;
   /** Confirm a listed media sibling as opened; main checks its provenance and returns its restore id. */
   openToken?(token: string): Promise<GrantedFile>;
   sessionMissing?(ids: string[]): Promise<string[]>;
+  /** Resolve a real OS File in the preload and open it; main refuses a File the page built in JS. */
+  openFile?(file: File): Promise<GrantedFile[]>;
   openDropped?(files: File[]): Promise<GrantedFile[]>;
   windowSession?: { id: string; restore: boolean };
   readRange(token: string, start: number, end: number, scopeId?: string): Promise<ArrayBuffer>;
@@ -237,13 +240,20 @@ export function toSource(f: GrantedFile, ownsScope = true): FileSource {
         }
         return toSource(f, false);
       }
-      // A reopen keeps the file's restore id: a fresh openPath grant would fall out of the session.
+      // A reopen keeps the file's restore id: a fresh grant outside main's record would fall out of the session.
       if (f.restoreId && api().restoreSession) {
         try {
           return toSource(await api().restoreSession!(f.restoreId));
         } catch {}
       }
-      return toSource(await api().openPath(f.path));
+      // A media sibling is not restorable until the user opens it as a tab; main confirms it here, never by path.
+      if (api().openToken) {
+        try {
+          const granted = await api().openToken!(f.token);
+          if (granted?.restoreId) return toSource(granted);
+        } catch {}
+      }
+      return toSource(f, false);
     },
   };
   tokens.set(source, f.token);
@@ -324,7 +334,7 @@ export function createElectronBridge(): ShellBridge {
     },
     media,
     pickFiles: async () => (await api().pickFiles()).map((f) => toSource(f)),
-    openPath: async (path) => toSource(await api().openPath(path)),
+    openRecent: api().openRecent ? async (id) => toSource(await api().openRecent!(id)) : undefined,
     restoreSession: api().restoreSession ? async (id) => toSource(await api().restoreSession!(id)) : undefined,
     openToken: async (source) => {
       if (source.remote || scopeIdOf(source)) return undefined;
@@ -337,6 +347,7 @@ export function createElectronBridge(): ShellBridge {
       }
     },
     sessionMissing: async (ids) => (api().sessionMissing ? api().sessionMissing!(ids) : []),
+    openFile: async (file) => (api().openFile ? (await api().openFile!(file)).map((f) => toSource(f)) : []),
     openDropped: async (files) =>
       api().openDropped ? (await api().openDropped!(files)).map((f) => toSource(f)) : [],
     windowSession: api().windowSession ?? { id: "main", restore: true },

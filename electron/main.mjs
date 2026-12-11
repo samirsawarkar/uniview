@@ -106,17 +106,10 @@ if (!process.env.VITEST) {
   }
 }
 
-async function grantFile(path, store = grants, recordable = false) {
-  const s = await stat(path);
-  if (!s.isFile()) throw new Error(`${path} is not a file`);
-  return { token: store.grant(path, s.size, { recordable }), name: basename(path), path, size: s.size };
-}
-
 /**
  * Opening files the person chose. The session record is added to only by main: dialog results, argv/open-with,
  * the drop paths the preload resolves from real File handles, and restore ids from main's own record.
- * uniview:open-path grants a renderer-named path for this run but never records it; files an agent holds are
- * never recorded either.
+ * No channel takes a renderer-named path: a path a File handle did not come from is never granted.
  */
 export function createFileOpenHandlers({
   grants: store,
@@ -124,14 +117,24 @@ export function createFileOpenHandlers({
   isAgentPath = async () => false,
   dialog: dlg,
   BrowserWindow: BW,
-  home = () => os.homedir(),
+  statFile = stat,
   fromApp: checkApp = fromApp,
 }) {
   const windowIdOf = (event) => BW?.fromWebContents?.(event.sender)?.id ?? event.sender?.id ?? 0;
-  async function userOpened(path, windowId) {
+  const isUncPath = (path) => /^[\\/]{2}[^\\/]/.test(path);
+  async function grantFile(path, recordable = false) {
+    const s = await statFile(path);
+    if (!s.isFile()) throw new Error(`${path} is not a file`);
+    return { token: store.grant(path, s.size, { recordable }), name: basename(path), path, size: s.size };
+  }
+  async function userOpened(path, windowId, { allowUnc = true } = {}) {
+    if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
+    if (!allowUnc && isUncPath(path)) {
+      throw new Error("Network paths can only be opened with Open or from the command line");
+    }
     // Provenance first: a file an agent holds is never markable, whatever token it later gets.
     const agent = await isAgentPath(path);
-    const file = await grantFile(path, store, !agent);
+    const file = await grantFile(path, !agent);
     if (sessions && !agent) {
       try {
         file.restoreId = await sessions.record(path, { windowId, userOpened: true });
@@ -139,6 +142,12 @@ export function createFileOpenHandlers({
     }
     return file;
   }
+  const openById = guard(async (event, id) => {
+    const windowId = windowIdOf(event);
+    const path = sessions ? await sessions.resolve(id, windowId) : undefined;
+    if (!path) throw new Error("Not part of a saved session");
+    return { ...(await grantFile(path, true)), restoreId: id };
+  }, checkApp);
   return {
     userOpened,
     handlers: {
@@ -149,25 +158,18 @@ export function createFileOpenHandlers({
         return Promise.all(res.filePaths.map((path) => userOpened(path, windowIdOf(event))));
       }, checkApp),
       // The preload turns real OS File handles into paths with webUtils.getPathForFile before calling this.
+      // A JS-built File has no path there, and a network path is outside the offline guarantee.
       "uniview:drop": guard(async (event, paths) => {
         if (!Array.isArray(paths) || !paths.length || paths.length > 100) throw new Error("Invalid paths");
         return Promise.all(
           paths.map((path) => {
             if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-            return userOpened(path, windowIdOf(event));
+            return userOpened(path, windowIdOf(event), { allowUnc: false });
           })
         );
       }, checkApp),
-      "uniview:open-path": guard(async (_e, path) => {
-        if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-        return grantFile(path.startsWith("~") ? join(home(), path.slice(1)) : path, store);
-      }, checkApp),
-      "uniview:session-restore": guard(async (event, id) => {
-        const windowId = windowIdOf(event);
-        const path = sessions ? await sessions.resolve(id, windowId) : undefined;
-        if (!path) throw new Error("Not part of a saved session");
-        return { ...(await grantFile(path, store, true)), restoreId: id };
-      }, checkApp),
+      "uniview:open-recent": openById,
+      "uniview:session-restore": openById,
       // A sibling is only promoted when the renderer opens it as a tab and main confirms it came from the
       // sibling list of a file the user opened; listing siblings alone never records anything.
       "uniview:open-token": guard(async (event, token) => {
@@ -737,7 +739,6 @@ function ensureFileOpen() {
     },
     dialog,
     BrowserWindow,
-    home: () => app.getPath("home"),
     fromApp,
   });
   return fileOpen;

@@ -75,13 +75,16 @@ export interface MediaBridge {
 export interface ShellBridge {
   kind: "web" | "electron" | "capacitor";
   pickFiles(): Promise<FileSource[]>;
-  openPath?(path: string): Promise<FileSource>;
+  /** Open a file from the main process's own record (recent files); only opaque ids it handed out work. */
+  openRecent?(id: string): Promise<FileSource>;
   /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
   restoreSession?(id: string): Promise<FileSource>;
   /** Confirm a media sibling the user opened; returns its restoreId when main trusts its provenance. */
   openToken?(source: FileSource): Promise<string | undefined>;
   /** Which saved restore ids point at files that no longer exist (stat only, no grants). */
   sessionMissing?(ids: string[]): Promise<string[]>;
+  /** Open one OS File the person chose; the desktop preload resolves its real disk path. */
+  openFile?(file: File): Promise<FileSource[]>;
   /** Open OS-dropped File handles that the preload resolved to real paths (desktop only). */
   openDropped?(files: File[]): Promise<FileSource[]>;
   /** This window's session slot; only the first window restores the previous session. */
