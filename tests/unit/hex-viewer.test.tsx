@@ -229,6 +229,60 @@ describe("HexViewer", () => {
     expect(text('[data-testid="hex-status"]')).toContain("Offset 0x17 (23)");
   });
 
+  it("steps to the next hit with Enter after the Find button starts the search", async () => {
+    await render(makeSource(makeBytes(0, "Hello hex world. HELLO again.")));
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    await setValue(input, "hello");
+    await click(qa(".hex-search button").find((button) => button.textContent === "Find") ?? null);
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+
+    await key(input!, { key: "Enter" });
+    expect(text('[data-testid="hex-search-count"]')).toBe("2 of 2");
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x11 (17)");
+
+    await key(input!, { key: "Enter", shiftKey: true });
+    expect(text('[data-testid="hex-search-count"]')).toBe("1 of 2");
+  });
+
+  it("does not restart a running scan when Enter is pressed again", async () => {
+    const calls: Array<[number, number]> = [];
+    let releaseChunk: () => void = () => {};
+    let stalled = false;
+    const source: FileSource = {
+      id: "hex-slow",
+      name: "slow.bin",
+      size: 8 * 1024 * 1024,
+      readAll: async () => new ArrayBuffer(0),
+      readRange: async (start, end) => {
+        calls.push([start, end]);
+        // Page reads answer at once; the first search chunk waits for the test.
+        if (end - start > 64 * 1024 && !stalled) {
+          stalled = true;
+          await new Promise<void>((resolve) => (releaseChunk = resolve));
+        }
+        return new ArrayBuffer(end - start);
+      },
+      url: async () => "blob:hex-slow",
+      release: () => {},
+    };
+    await render(source);
+
+    await key(window, { key: "f", ctrlKey: true });
+    const input = q<HTMLInputElement>('input[aria-label="Find bytes or text"]');
+    await setValue(input, "zzz");
+    await key(input!, { key: "Enter" });
+    const scanReads = () => calls.filter(([start, end]) => end - start > 64 * 1024).length;
+    expect(scanReads()).toBe(1);
+
+    // Enter while the same scan is running must wait for it, not start a second one.
+    await key(input!, { key: "Enter" });
+    expect(scanReads()).toBe(1);
+
+    releaseChunk();
+    await flush(10);
+  });
+
   it("searches raw bytes when the query is a hex string", async () => {
     const bytes = new Uint8Array(64);
     bytes[32] = 0xde;

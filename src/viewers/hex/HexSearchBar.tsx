@@ -42,6 +42,22 @@ export function HexSearchBar(props: HexSearchBarProps) {
   if (!open) return null;
   const searchable = query.trim() !== "";
 
+  // Enter and Find share this: step an existing scan, or start one and remember it.
+  const startOrStep = (step: 1 | -1) => {
+    if (!searchable) return;
+    const last = lastSearch.current;
+    const same = last?.query === query && last.mode === mode;
+    // The same query is still scanning: wait for it instead of starting the scan over.
+    if (same && progress) return;
+    if (same && hits > 0) {
+      if (step === 1) onNext();
+      else onPrev();
+      return;
+    }
+    lastSearch.current = { query, mode };
+    onSearch(query, mode);
+  };
+
   return (
     <div className="hex-search" role="search">
       <input
@@ -54,17 +70,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
-            if (!searchable) return;
-            // Like HxD: Enter steps to the next hit of the current search; only a changed
-            // query or mode starts a new scan.
-            const last = lastSearch.current;
-            if (hits > 0 && last?.query === query && last.mode === mode) {
-              if (event.shiftKey) onPrev();
-              else onNext();
-              return;
-            }
-            lastSearch.current = { query, mode };
-            onSearch(query, mode);
+            startOrStep(event.shiftKey ? -1 : 1);
           } else if (event.key === "Escape") {
             event.preventDefault();
             onClose();
@@ -83,7 +89,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
         <option value="hex">Hex bytes</option>
         <option value="utf16le">Text (UTF-16LE)</option>
       </select>
-      <button onClick={() => searchable && onSearch(query, mode)} disabled={!searchable}>
+      <button onClick={() => startOrStep(1)} disabled={!searchable}>
         Find
       </button>
       <span className="muted small" data-testid="hex-search-count" aria-live="polite">
