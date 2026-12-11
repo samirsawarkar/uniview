@@ -178,10 +178,6 @@ u_${EXT}_friendly_done:
   !insertmacro UniViewRegisterExt aiff audio "AIFF audio"
   ; .aif (audio)
   !insertmacro UniViewRegisterExt aif audio "AIFF audio"
-  ; .mid (audio)
-  !insertmacro UniViewRegisterExt mid audio "MIDI audio"
-  ; .midi (audio)
-  !insertmacro UniViewRegisterExt midi audio "MIDI audio"
   ; .amr (audio)
   !insertmacro UniViewRegisterExt amr audio "AMR audio"
   ; .zip (archive)
@@ -439,14 +435,6 @@ u_${EXT}_friendly_done:
   ; .aif (audio)
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.aif\OpenWithProgids" "UniView.aif"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aif"
-
-  ; .mid (audio)
-  DeleteRegValue SHELL_CONTEXT "Software\Classes\.mid\OpenWithProgids" "UniView.mid"
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mid"
-
-  ; .midi (audio)
-  DeleteRegValue SHELL_CONTEXT "Software\Classes\.midi\OpenWithProgids" "UniView.midi"
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.midi"
 
   ; .amr (audio)
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.amr\OpenWithProgids" "UniView.amr"

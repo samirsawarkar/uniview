@@ -72,8 +72,6 @@ export const FILE_TYPES = [
   { ext: "wma", family: "audio", typeName: "Windows Media audio" },
   { ext: "aiff", family: "audio", typeName: "AIFF audio" },
   { ext: "aif", family: "audio", typeName: "AIFF audio" },
-  { ext: "mid", family: "audio", typeName: "MIDI audio" },
-  { ext: "midi", family: "audio", typeName: "MIDI audio" },
   { ext: "amr", family: "audio", typeName: "AMR audio" },
   { ext: "zip", family: "archive", typeName: "ZIP archive" },
   { ext: "cbz", family: "archive", typeName: "Comic book archive" },

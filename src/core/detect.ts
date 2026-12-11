@@ -69,13 +69,19 @@ function make(kind: FormatKind, ext: string, by: Detection["by"], label?: string
 
 /**
  * MPEG transport stream: 0x47 sync byte every 188 bytes, or every 192 bytes at offset 4 (M2TS, what
- * AVCHD and Blu-ray cameras write). Three packets is enough to rule out a text file that happens to
- * contain a 'G'.
+ * AVCHD and Blu-ray cameras write). Five packets when the buffer has room, never fewer than three,
+ * and a printable head rules the signature out: source code that happens to hold a few 'G' bytes at
+ * packet offsets must stay text.
  */
 function isTransportStream(b: Uint8Array): boolean {
+  if (looksLikeText(b.subarray(0, 1024))) return false;
   for (const [start, stride] of [[0, 188], [4, 192]]) {
-    if (b.length < start! + stride! * 2 + 1) continue;
-    if (b[start!] === 0x47 && b[start! + stride!] === 0x47 && b[start! + stride! * 2] === 0x47) return true;
+    const available = Math.floor((b.length - 1 - start!) / stride!) + 1;
+    if (available < 3) continue;
+    const needed = Math.min(available, 5);
+    let sync = 0;
+    while (sync < needed && b[start! + sync * stride!] === 0x47) sync++;
+    if (sync === needed) return true;
   }
   return false;
 }
