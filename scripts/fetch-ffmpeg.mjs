@@ -1,21 +1,22 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   cpSync,
   createReadStream,
   createWriteStream,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { Unzip, UnzipInflate } from "fflate";
 
 export const TAG = "autobuild-2026-12-09-12-43";
 export const ASSET = "ffmpeg-n8.1.4-6-gb017be31ff-win64-lgpl-shared-8.1.zip";
@@ -105,20 +106,42 @@ async function ensureArchive({ root, url, asset, sha256, fetchImpl, log }) {
   return archivePath;
 }
 
-async function extractArchive(zipPath, extractDir) {
-  await execFileAsync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      "Expand-Archive -LiteralPath $env:FFMPEG_ZIP -DestinationPath $env:FFMPEG_EXTRACT -Force",
-    ],
-    {
-      env: { ...process.env, FFMPEG_ZIP: zipPath, FFMPEG_EXTRACT: extractDir },
-      windowsHide: true,
-    }
-  );
+// Absolute paths, drive letters and ".." segments in either slash form are refused outright, and the
+// resolved path must still sit inside the extract directory. Checked per entry, before any write.
+function entryPath(root, name) {
+  const target = resolve(root, name);
+  const unsafe = /^(?:[a-zA-Z]:|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/;
+  if (unsafe.test(name) || (target !== root && !target.startsWith(root + sep))) {
+    throw new Error(`Refusing to extract unsafe archive entry: ${name}`);
+  }
+  return target;
+}
+
+// In-process extraction instead of PowerShell's Expand-Archive, which behaves differently on the CI
+// runner (it found no bin/ for an archive whose entries carry no directory records). The archive is
+// read whole (80 MB), then each entry is inflated straight to disk, so inflating never buffers the tree.
+function extractArchive(zipPath, extractDir) {
+  const root = resolve(extractDir);
+  const unzipper = new Unzip();
+  unzipper.register(UnzipInflate);
+  unzipper.onfile = (file) => {
+    const name = file.name.replace(/\\/g, "/");
+    if (name === "" || name.endsWith("/")) return; // directory entry, created on demand below
+    const target = entryPath(root, name);
+    mkdirSync(dirname(target), { recursive: true });
+    const fd = openSync(target, "w");
+    file.ondata = (err, chunk, final) => {
+      try {
+        if (err) throw err;
+        // ponytail: sync writes give natural backpressure; a WriteStream would need drain handling.
+        if (chunk.length) writeSync(fd, chunk);
+      } finally {
+        if (final || err) closeSync(fd);
+      }
+    };
+    file.start();
+  };
+  unzipper.push(readFileSync(zipPath), true);
 }
 
 export async function fetchFfmpeg({
@@ -135,13 +158,16 @@ export async function fetchFfmpeg({
 
   // Extracted files are never reused: drop the old folder, then unpack the verified archive.
   rmSync(vendorBase, { recursive: true, force: true });
+  // The stage path is derived from the PID, so a crashed run's leftovers can sit under the same
+  // name after PID reuse; clear it or a stale bin/ gets copied into the installation.
   const stageDir = join(root, "vendor", `.stage-${process.pid}`);
+  rmSync(stageDir, { recursive: true, force: true });
   const extractDir = join(stageDir, "extracted");
   mkdirSync(extractDir, { recursive: true });
 
   try {
     log(`Extracting ${asset}…`);
-    await extractArchive(archivePath, extractDir);
+    extractArchive(archivePath, extractDir);
 
     const binDir = findBinDir(extractDir);
     if (!existsSync(join(binDir, "ffmpeg.exe")) || !existsSync(join(binDir, "ffprobe.exe"))) {
