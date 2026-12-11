@@ -50,9 +50,16 @@ describe.skipIf(!isWindows)("Packet P27: cold start pipe leakage on Windows (rea
           });
           const child = spawn(cmd.file, cmd.args, cmd.options);
           child.unref();
-          // The real CLI lingers until the app acknowledges, which is far longer than
-          // PowerShell needs to start the app; an instant exit would cut the launcher short.
-          setTimeout(() => process.exit(0), 1000);
+          // The real CLI lingers until the app acknowledges; wait for the dummy's PID file
+          // rather than a fixed 1s sleep a loaded machine can overrun.
+          const fs = require("node:fs");
+          const started = Date.now();
+          const waitForApp = () => {
+            if (fs.existsSync("${safePidFile}")) process.exit(0);
+            if (Date.now() - started > 10000) process.exit(1);
+            setTimeout(waitForApp, 20);
+          };
+          waitForApp();
         }
       });
     `;
@@ -78,11 +85,13 @@ describe.skipIf(!isWindows)("Packet P27: cold start pipe leakage on Windows (rea
       });
     });
 
-    // Wait up to 3s for stdout pipe to close
-    const timerPromise = new Promise<void>((resolve) => setTimeout(resolve, 3000));
+    // The parent exits once the dummy reports started. A leaked pipe is held by that dummy
+    // for 30s, so this deadline only has to be well inside 30s, and generous enough for a
+    // node + PowerShell startup on a loaded machine.
+    const timerPromise = new Promise<void>((resolve) => setTimeout(resolve, 15000));
     await Promise.race([stdoutClosePromise, timerPromise]);
 
-    // Parent stdout pipe must reach EOF/'close' within 3 seconds
+    // Parent stdout pipe must reach EOF/'close' before the 30s dummy exits
     expect(stdoutClosed).toBe(true);
 
     // Read dummy child PID written to pidFile
@@ -118,5 +127,5 @@ describe.skipIf(!isWindows)("Packet P27: cold start pipe leakage on Windows (rea
       process.kill(dummyPid!);
     } catch {}
     dummyPidToClean = null;
-  });
+  }, 30000);
 });
