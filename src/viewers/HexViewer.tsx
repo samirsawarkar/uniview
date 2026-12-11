@@ -324,6 +324,11 @@ export default function HexViewer({ source, detection, onReady, active = true }:
         setCaret(source.size - 1);
         return;
       }
+      if (keyName === "home" || keyName === "end") {
+        event.preventDefault();
+        jumpTo(keyName === "home" ? 0 : source.size - 1);
+        return;
+      }
       return;
     }
 

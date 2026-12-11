@@ -6,7 +6,6 @@ import {
   findBytes,
   formatSelection,
   hexPair,
-  hexRowData,
   hexRows,
   inspectBytes,
   parseHexNeedle,
@@ -44,21 +43,6 @@ describe("hexRows", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]!.startsWith("00000000  00 00 00 00  00 00 00 00")).toBe(true);
     expect(rows[1]!.startsWith("00000008  00")).toBe(true);
-  });
-});
-
-describe("hexRowData", () => {
-  it("returns offset and bytes for per-byte DOM rendering", () => {
-    const rows = hexRowData(bytes(1, 2, 3, 4, 5), 0x100, 16);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.offset).toBe(0x100);
-    expect(rows[0]!.bytes).toEqual([1, 2, 3, 4, 5]);
-  });
-
-  it("splits rows at the bytes-per-row boundary", () => {
-    const rows = hexRowData(new Uint8Array(20), 0, 8);
-    expect(rows.map((row) => row.offset)).toEqual([0, 8, 16]);
-    expect(rows.map((row) => row.bytes.length)).toEqual([8, 8, 4]);
   });
 });
 
@@ -269,6 +253,29 @@ describe("rowWindow", () => {
   it("gives the window more rows when zoomed out", () => {
     const zoomedOut = rowWindow({ ...base, totalRows: 100, scrollTop: 0, zoom: 0.5 });
     expect(zoomedOut.count).toBe(64);
+  });
+
+  it("puts the window where the scroll position is, with no blank gap deep in a 4 GB file", () => {
+    const totalRows = 268_435_456; // 4 GB at 16 bytes per row
+    const maxScroll = MAX_CONTENT_PX - base.viewHeight;
+    for (const fraction of [0.25, 0.5, 0.75, 0.99]) {
+      const scrollTop = maxScroll * fraction;
+      const win = rowWindow({ ...base, totalRows, scrollTop });
+      // padPx and scrollTop share one mapping, so the first rendered row sits at the viewport top
+      // (compressed scroll space makes two overscan rows sub-pixel).
+      expect(win.padPx - scrollTop).toBeLessThanOrEqual(1);
+      expect(win.padPx - scrollTop).toBeGreaterThanOrEqual(-2 * base.rowHeight);
+    }
+  });
+
+  it("keeps the caret row inside the viewport after a go-to deep in a 4 GB file", () => {
+    const totalRows = 268_435_456;
+    const rowIndex = 0xf0000000 / 16; // Ctrl+G 0xF0000000 at 16 bytes per row
+    const top = rowScrollTop({ ...base, totalRows, rowIndex });
+    const win = rowWindow({ ...base, totalRows, scrollTop: top });
+    const caretTop = win.padPx + (rowIndex - win.firstRow) * base.rowHeight - top;
+    expect(caretTop).toBeGreaterThanOrEqual(0);
+    expect(caretTop).toBeLessThan(base.viewHeight);
   });
 
   it("puts a row back where rowWindow finds it, past the scroll cap too", () => {

@@ -8,11 +8,6 @@ export const MAX_CONTENT_PX = 6_000_000;
 export type BytesPerRow = 8 | 16 | 32;
 export const BYTES_PER_ROW_OPTIONS: BytesPerRow[] = [8, 16, 32];
 
-export interface HexRow {
-  offset: number;
-  bytes: number[];
-}
-
 /** Format bytes as classic hex dump rows: offset, hex bytes, ASCII. */
 export function hexRows(bytes: Uint8Array, baseOffset = 0, perRow = 16): string[] {
   const rows: string[] = [];
@@ -32,15 +27,6 @@ export function hexRows(bytes: Uint8Array, baseOffset = 0, perRow = 16): string[
       if (j === gapAfter) hex += " ";
     }
     rows.push(`${(baseOffset + i).toString(16).padStart(8, "0")}  ${hex} |${text}|`);
-  }
-  return rows;
-}
-
-/** The same rows as data, so each byte can be its own DOM span. */
-export function hexRowData(bytes: Uint8Array, baseOffset = 0, perRow = 16): HexRow[] {
-  const rows: HexRow[] = [];
-  for (let i = 0; i < bytes.length; i += perRow) {
-    rows.push({ offset: baseOffset + i, bytes: [...bytes.subarray(i, i + perRow)] });
   }
   return rows;
 }
@@ -297,7 +283,12 @@ export function rowWindow({
   }
   const firstRow = Math.max(0, Math.min(topRow - overscan, totalRows - 1));
   const count = Math.max(1, Math.min(totalRows - firstRow, viewRows + overscan * 2));
-  return { firstRow, count, spacerPx, padPx: (firstRow / totalRows) * spacerPx };
+  // The window top must use the same mapping as scrollTop, or the rows drift away from the viewport
+  // as the scrollbar compresses a big file (449 px of blank space at 75% of 4 GB before this).
+  const maxPadPx = Math.max(0, spacerPx - viewHeight / zoom);
+  const visibleSpan = Math.max(1, totalRows - viewRows);
+  const padPx = scaled ? Math.min(maxPadPx, (firstRow / visibleSpan) * maxPadPx) : firstRow * rowHeight;
+  return { firstRow, count, spacerPx, padPx };
 }
 
 /** Inverse of `rowWindow`: the scroll position that puts a row in the middle of the viewport. */

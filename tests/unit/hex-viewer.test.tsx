@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Detection, FileSource } from "../../src/core/types";
-import { MAX_CONTENT_PX } from "../../src/core/hex";
+import { MAX_CONTENT_PX, HEX_ROW_HEIGHT } from "../../src/core/hex";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -351,6 +351,54 @@ describe("HexViewer", () => {
     await key(window, { key: "PageDown" });
     expect(writes).toBe(0);
     expect(qa(".hex-byte.is-caret")).toHaveLength(1);
+  });
+
+  /** Where a row sits in the scroll viewport, from the window's placed top and the scroll position. */
+  function rowTopInViewport(rowOffset: number): number {
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+    const first = Number(qa(".hex-row")[0]!.getAttribute("data-offset"));
+    const windowTop = parseFloat((q(".hex-window") as HTMLElement).style.top);
+    return windowTop + ((rowOffset - first) / 16) * HEX_ROW_HEIGHT - scroller.scrollTop;
+  }
+
+  it("has no blank gap before the rows at 75% of a 4 GB file", async () => {
+    const { source } = makeHugeSource();
+    await render(source);
+    const scroller = q<HTMLDivElement>('[data-testid="hex-scroll"]')!;
+    await act(async () => {
+      scroller.scrollTop = (MAX_CONTENT_PX - 600) * 0.75;
+      scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await flush();
+    // padPx and scrollTop must use one mapping, so the rows start at the viewport top.
+    const windowTop = parseFloat((q(".hex-window") as HTMLElement).style.top);
+    expect(windowTop).toBeLessThanOrEqual(scroller.scrollTop + 1);
+    expect(windowTop).toBeGreaterThanOrEqual(scroller.scrollTop - 2 * HEX_ROW_HEIGHT);
+    expect(qa(".hex-row").length).toBeGreaterThan(0);
+  });
+
+  it("shows the go-to caret row inside the viewport deep in a 4 GB file", async () => {
+    const { source } = makeHugeSource();
+    await render(source);
+    await goTo("0xF0000000");
+    await flush();
+    const caret = q(".hex-byte.is-caret");
+    expect(caret).toBeTruthy();
+    const row = caret!.closest(".hex-row") as HTMLElement;
+    const top = rowTopInViewport(Number(row.getAttribute("data-offset")));
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top).toBeLessThan(600);
+  });
+
+  it("moves the caret to the start and end of the file with Ctrl+Home and Ctrl+End", async () => {
+    await render(makeSource(makeBytes(4096)));
+    await key(window, { key: "End", ctrlKey: true });
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0xfff (4095)");
+    expect(qa(".hex-row").some((row) => row.getAttribute("data-offset") === "4080")).toBe(true);
+
+    await key(window, { key: "Home", ctrlKey: true });
+    expect(text('[data-testid="hex-status"]')).toContain("Offset 0x0 (0)");
+    expect(qa(".hex-row").some((row) => row.getAttribute("data-offset") === "0")).toBe(true);
   });
 
   it("reads the pages around the displayed rows of a 4 GB file, by scroll and by go-to", async () => {
