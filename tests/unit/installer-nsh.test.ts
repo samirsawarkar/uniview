@@ -186,13 +186,27 @@ describe("installer.nsh generator", () => {
     expect(count(register, `"Software\\Classes\\UniView.\${EXT}\\shell\\open\\command" "" '"$appExe" "%1"'`)).toBe(1);
     expect(count(register, '"Software\\UniView\\Capabilities\\FileAssociations" ".${EXT}" "UniView.${EXT}"')).toBe(1);
     expect(count(register, '"Software\\Classes\\.${EXT}\\OpenWithProgids" "UniView.${EXT}"')).toBe(1);
-    expect(count(register, '"Software\\Classes\\.${EXT}\\OpenWithProgids" "UniView.Document"')).toBe(1);
+    expect(register).not.toContain("UniView.Document");
   });
 
-  it("deletes the old UniView.Document class in HKCU and HKLM", () => {
+  it("deletes the old UniView.Document class in HKCU and HKLM on install and uninstall", () => {
+    for (const name of ["customInstall", "customUnInstall"] as const) {
+      const body = macroBody(generated, name);
+      expect(body, name).toContain('DeleteRegKey HKCU "Software\\Classes\\UniView.Document"');
+      expect(body, name).toContain('DeleteRegKey HKLM "Software\\Classes\\UniView.Document"');
+    }
+  });
+
+  it("deletes the stale UniView.Document OpenWithProgids value for every extension in both hives", () => {
     const install = macroBody(generated, "customInstall");
-    expect(install).toContain('DeleteRegKey HKCU "Software\\Classes\\UniView.Document"');
-    expect(install).toContain('DeleteRegKey HKLM "Software\\Classes\\UniView.Document"');
+    for (const ext of EXTENSIONS) {
+      for (const hive of ["HKCU", "HKLM"]) {
+        expect(
+          count(install, `DeleteRegValue ${hive} "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"`),
+          `${hive} .${ext}`
+        ).toBe(1);
+      }
+    }
   });
 
   it("never writes HKCR defaults or UserChoice", () => {
@@ -200,11 +214,28 @@ describe("installer.nsh generator", () => {
     expect(generated).not.toMatch(/WriteReg\w*[^\r\n]*FileExts/i);
   });
 
+  it("only deletes its own values from the shared OpenWithProgids key", () => {
+    for (const hive of ["HKCU", "HKLM", "SHELL_CONTEXT"]) {
+      expect(generated).not.toContain(`DeleteRegKey ${hive} "Software\\Classes\\.`);
+    }
+    const deletes = generated
+      .split("\n")
+      .filter((line) => line.trimStart().startsWith("DeleteRegValue") && line.includes("\\OpenWithProgids"));
+    expect(deletes.length).toBe(EXTENSIONS.length * 5);
+    for (const line of deletes) expect(line).toMatch(/"UniView\.(?:Document|[a-z0-9]+)"$/);
+  });
+
   it("uninstall removes every class, OpenWithProgids value, capability and recorded handler", () => {
     const uninstall = macroBody(generated, "customUnInstall");
     for (const ext of EXTENSIONS) {
       expect(count(uninstall, `DeleteRegKey SHELL_CONTEXT "Software\\Classes\\UniView.${ext}"`), ext).toBe(1);
       expect(count(uninstall, `DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"`), ext).toBe(1);
+      for (const hive of ["HKCU", "HKLM"]) {
+        expect(
+          count(uninstall, `DeleteRegValue ${hive} "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"`),
+          `${hive} .${ext}`
+        ).toBe(1);
+      }
     }
     expect(uninstall).toContain('DeleteRegValue SHELL_CONTEXT "Software\\RegisteredApplications" "UniView"');
     expect(uninstall).toContain('DeleteRegKey SHELL_CONTEXT "Software\\UniView\\Capabilities"');
