@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { viewerContentFocus } from '../common';
 import './find-bar.css';
 
 export interface FindState {
@@ -32,8 +33,9 @@ export function FindBar({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
-  // Whatever had focus before the bar took it (the viewer, usually) gets it back on close.
+  // Whatever had focus before the bar took it, when the bar is not inside a viewer (a dialog, say).
   const returnFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -89,9 +91,11 @@ export function FindBar({
   };
 
   const close = () => {
+    // Closing from a button inside the bar must hand the keyboard back to the document, not to the
+    // toolbar button that opened the bar: a focused button would swallow the scrolling keys.
+    const target = viewerContentFocus(barRef.current) ?? returnFocus.current;
     onClose();
-    const previous = returnFocus.current;
-    if (previous?.isConnected) previous.focus();
+    if (target?.isConnected) target.focus();
   };
 
   // Escape and Enter are read on the bar, not the input: a focused button inside the bar must not
@@ -113,6 +117,7 @@ export function FindBar({
 
   return (
     <div
+      ref={barRef}
       className="uv-find-bar"
       role="region"
       aria-label="Find in document"

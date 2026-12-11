@@ -333,43 +333,56 @@ function makePptx(slideCount: number): Uint8Array {
   });
 }
 
-async function openFindBar(): Promise<HTMLDivElement> {
+/**
+ * Opens a bar the way a viewer does: a toolbar button takes focus first, the bar mounts inside the
+ * viewer next to the focusable scroll box (the element arrow keys and PageDown act on), and the box
+ * is what Escape must hand the keyboard back to.
+ */
+async function openBarFromToolbar(openerTestId: string, bar: (open: boolean, close: () => void) => React.ReactElement): Promise<HTMLDivElement> {
   function Host() {
-    const [open, setOpen] = useState(true);
+    const [open, setOpen] = useState(false);
     return (
-      <FindBar
-        open={open}
-        total={3}
-        index={0}
-        onQuery={() => {}}
-        onNext={() => {}}
-        onPrev={() => {}}
-        onClose={() => setOpen(false)}
-      />
+      <div className="viewer">
+        {/* The scroll box ZoomWrapper gives every viewer: what arrows and PageDown act on. */}
+        <div className="scroll uv-text-scroll" data-testid="viewer-content" />
+        <button data-testid={openerTestId} onClick={() => setOpen(true)}>
+          Find
+        </button>
+        {bar(open, () => setOpen(false))}
+      </div>
     );
   }
-  return mount(<Host />);
+  const container = await mount(<Host />);
+  const opener = container.querySelector<HTMLButtonElement>(`[data-testid="${openerTestId}"]`)!;
+  opener.focus();
+  await act(async () => {
+    opener.click();
+  });
+  await flush();
+  return container;
+}
+
+async function openFindBar(): Promise<HTMLDivElement> {
+  return openBarFromToolbar("open-find", (open, close) => (
+    <FindBar open={open} total={3} index={0} onQuery={() => {}} onNext={() => {}} onPrev={() => {}} onClose={close} />
+  ));
 }
 
 async function openHexSearchBar(): Promise<HTMLDivElement> {
-  function Host() {
-    const [open, setOpen] = useState(true);
-    return (
-      <HexSearchBar
-        open={open}
-        progress={null}
-        hits={3}
-        index={0}
-        capped={false}
-        onSearch={() => {}}
-        onCancel={() => {}}
-        onNext={() => {}}
-        onPrev={() => {}}
-        onClose={() => setOpen(false)}
-      />
-    );
-  }
-  return mount(<Host />);
+  return openBarFromToolbar("open-hex-search", (open, close) => (
+    <HexSearchBar
+      open={open}
+      progress={null}
+      hits={3}
+      index={0}
+      capped={false}
+      onSearch={() => {}}
+      onCancel={() => {}}
+      onNext={() => {}}
+      onPrev={() => {}}
+      onClose={close}
+    />
+  ));
 }
 
 async function openSharePermission(): Promise<HTMLDivElement> {
@@ -508,6 +521,44 @@ async function openPresenter(): Promise<HTMLDivElement> {
   return flush().then(() => container);
 }
 
+/**
+ * What the user needs back after a search bar closes: the keyboard on the document, not on the
+ * toolbar button that opened the bar — a focused button swallows the arrow keys that scroll.
+ */
+async function escapeReturnsFocusToViewer(open: () => Promise<HTMLDivElement>) {
+  const probe = await open();
+  const layer = probe.querySelector("[data-escape-layer]");
+  expect(layer, "the bar never opened from the toolbar").toBeTruthy();
+  const count = focusables(layer!).length;
+  expect(count, "the bar has no focusable control to test").toBeGreaterThan(0);
+  await unmountAll();
+
+  for (let i = 0; i < count; i++) {
+    const container = await open();
+    const content = container.querySelector<HTMLElement>('[data-testid="viewer-content"]')!;
+    const opener = container.querySelector<HTMLButtonElement>('[data-testid^="open-"]')!;
+    const controls = focusables(container.querySelector("[data-escape-layer]")!);
+    const control = controls[i]!;
+    control.focus();
+    if (control.tagName === "SELECT") {
+      await act(async () => {
+        (control as HTMLSelectElement).value = "hex";
+        control.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await flush();
+    }
+    const focused = document.activeElement as HTMLElement;
+    expect(container.querySelector("[data-escape-layer]")!.contains(focused), "the control that must take Escape lost focus").toBe(true);
+
+    await pressEscape(focused);
+
+    expect(container.querySelector("[data-escape-layer]"), `Escape from control ${i} (${control.tagName.toLowerCase()}) left the bar open`).toBeNull();
+    expect(document.activeElement, `Escape from ${control.tagName.toLowerCase()} "${control.getAttribute("aria-label") ?? control.textContent}" left focus on the opener button instead of the viewer`).toBe(content);
+    expect(document.activeElement).not.toBe(opener);
+    await unmountAll();
+  }
+}
+
 /* -------------------------------------------------------------------- tests */
 
 describe("Escape layers", () => {
@@ -539,47 +590,17 @@ describe("Escape layers", () => {
     expect(document.activeElement).toBe(opener);
   });
 
-  it("Escape from a find bar button closes the bar and returns focus to the viewer", async () => {
-    function Host() {
-      const [open, setOpen] = useState(false);
-      return (
-        <>
-          <div data-testid="viewer" tabIndex={0} />
-          <button data-testid="open-find" onClick={() => setOpen(true)}>
-            Find
-          </button>
-          <FindBar
-            open={open}
-            total={3}
-            index={0}
-            onQuery={() => {}}
-            onNext={() => {}}
-            onPrev={() => {}}
-            onClose={() => setOpen(false)}
-          />
-        </>
-      );
-    }
-    const container = await mount(<Host />);
-    const opener = container.querySelector<HTMLButtonElement>('[data-testid="open-find"]')!;
-    opener.focus();
-    await act(async () => {
-      opener.click();
-    });
-    await flush();
-    expect(container.querySelector("[data-escape-layer]")).toBeTruthy();
+  // The bug report: Escape from a button inside the bar returned focus to the toolbar button that
+  // opened the bar, or nowhere, instead of to the document.
+  it("Escape from a find bar button returns focus to the viewer content", () =>
+    escapeReturnsFocusToViewer(openFindBar));
 
-    const next = container.querySelector<HTMLButtonElement>('button[aria-label="Next match"]')!;
-    next.focus();
-    expect(document.activeElement).toBe(next);
-    await pressEscape(next);
+  it("Escape from a hex search bar button or the type select returns focus to the viewer content", () =>
+    escapeReturnsFocusToViewer(openHexSearchBar));
 
-    expect(container.querySelector("[data-escape-layer]")).toBeNull();
-    expect(document.activeElement).toBe(opener);
-  });
-
-  it("Escape closes the hex search bar after the search type changed", async () => {
+  it("Escape closes the hex search bar after the search type changed and returns focus to the viewer", async () => {
     const container = await openHexSearchBar();
+    const content = container.querySelector<HTMLElement>('[data-testid="viewer-content"]')!;
     const select = container.querySelector<HTMLSelectElement>('select[aria-label="Search type"]')!;
     select.focus();
     await act(async () => {
@@ -592,6 +613,7 @@ describe("Escape layers", () => {
 
     await pressEscape(document.activeElement!);
     expect(container.querySelector("[data-escape-layer]")).toBeNull();
+    expect(document.activeElement).toBe(content);
   });
 
   it("the find bar closes from every control inside it", () => escapeClosesFromEveryControl(openFindBar));

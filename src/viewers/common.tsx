@@ -77,3 +77,18 @@ export function useViewerBack(enabled: boolean, onBack: () => void): void {
     return () => window.removeEventListener("uniview:back:viewer", handler);
   }, [enabled]);
 }
+
+/**
+ * Where the keyboard goes when a find or hex bar closes: the viewer's own content — its scroll box
+ * (`.scroll`, the ZoomWrapper container every viewer scrolls) or whatever it already made focusable —
+ * never the toolbar button that opened the bar, which would swallow the arrow keys the user expects
+ * to scroll the document with.
+ */
+export function viewerContentFocus(inside: Element | null): HTMLElement | null {
+  const root = inside?.closest<HTMLElement>(".viewer");
+  if (!root) return null;
+  const target = root.querySelector<HTMLElement>('.scroll, [tabindex="0"]') ?? root;
+  // Not a tab stop, but focusable enough to receive the keys the viewer listens for.
+  if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+  return target;
+}

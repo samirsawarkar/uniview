@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../core/errors";
+import { viewerContentFocus } from "../common";
 
 export type SearchMode = "text" | "hex" | "utf16le";
 
@@ -31,6 +32,8 @@ export function HexSearchBar(props: HexSearchBarProps) {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<SearchMode>("text");
   const inputRef = useRef<HTMLInputElement>(null);
+  const barRef = useRef<HTMLDivElement>(null);
+  // Whatever had focus before the bar took it, when the bar is not inside a viewer (a dialog, say).
   const returnFocus = useRef<HTMLElement | null>(null);
   const lastSearch = useRef<{ query: string; mode: SearchMode } | null>(null);
 
@@ -46,9 +49,11 @@ export function HexSearchBar(props: HexSearchBarProps) {
   const searchable = query.trim() !== "";
 
   const close = () => {
+    // Escape and the × button hand the keyboard back to the document, not to the toolbar button
+    // that opened the bar: a focused button would swallow the scrolling keys.
+    const target = viewerContentFocus(barRef.current) ?? returnFocus.current;
     onClose();
-    const previous = returnFocus.current;
-    if (previous?.isConnected) previous.focus();
+    if (target?.isConnected) target.focus();
   };
 
   // Escape is read on the bar, not the input: with the search-type select focused the bar used to
@@ -80,7 +85,7 @@ export function HexSearchBar(props: HexSearchBarProps) {
   };
 
   return (
-    <div className="hex-search" role="search" data-escape-layer onKeyDown={handleKeyDown}>
+    <div ref={barRef} className="hex-search" role="search" data-escape-layer onKeyDown={handleKeyDown}>
       <input
         ref={inputRef}
         type="search"
