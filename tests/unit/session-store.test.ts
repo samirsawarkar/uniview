@@ -1,7 +1,5 @@
-process.env.TEMP = "I:\\AES\\Temp";
-process.env.TMP = "I:\\AES\\Temp";
-
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM module without types
@@ -14,8 +12,7 @@ describe("session.json storage", () => {
   let file: string;
 
   beforeEach(async () => {
-    await mkdir(process.env.TEMP!, { recursive: true });
-    dir = await mkdtemp(join(process.env.TEMP!, "uniview-store-"));
+    dir = await mkdtemp(join(tmpdir(), "uniview-store-"));
     file = join(dir, "session.json");
   });
 

@@ -1,8 +1,6 @@
 // Main-process file opens: the renderer names files only by opaque ids main handed out.
-process.env.TEMP = "I:\\AES\\Temp";
-process.env.TMP = "I:\\AES\\Temp";
-
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -65,8 +63,7 @@ describe("main process file opens", () => {
   let doc: string;
 
   beforeEach(async () => {
-    await mkdir(process.env.TEMP!, { recursive: true });
-    dir = await mkdtemp(join(process.env.TEMP!, "uniview-session-"));
+    dir = await mkdtemp(join(tmpdir(), "uniview-session-"));
     secret = join(dir, "secret.txt");
     doc = join(dir, "doc.txt");
     await writeFile(secret, "top secret");
