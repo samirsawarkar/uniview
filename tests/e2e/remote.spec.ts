@@ -53,15 +53,17 @@ test("a paired client browses, opens and streams a host's shared folder", async 
     await expect(c.locator(".tab", { hasText: "deck.pptx" })).toHaveCount(0);
     await c.locator(".tab-new").click();
     await expect(c.locator(".home")).toBeVisible();
-    await c.locator(".home .recent", { hasText: "deck.pptx" }).click();
+    await c.locator(".home .recent-tile", { hasText: "deck.pptx" }).locator(".recent-tile-open").click();
     await expect(c.locator(".tab.active")).toContainText("deck.pptx");
     await expect(c.locator(".tab-panel:not([hidden]) .pptx-main [data-testid=slide]").first()).toContainText("Quarterly Review", { timeout: 20_000 });
 
     // Stream audio: it plays through the service worker without downloading the file first.
     await c.locator(".tab", { hasText: "generated" }).click();
     await entries.getByRole("button", { name: /tone\.wav/ }).click();
-    const audio = c.locator(".tab-panel:not([hidden]) [data-testid=audio]");
-    await expect(audio).toBeVisible();
+    const audioPanel = c.locator(".tab-panel:not([hidden])");
+    await expect(audioPanel.locator(".ytp-audio-shell")).toBeVisible();
+    const audio = audioPanel.getByTestId("audio");
+    await expect(audio).toBeAttached();
     await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.duration), { timeout: 20_000 }).toBeGreaterThan(0.9);
     expect(await audio.evaluate((a: HTMLAudioElement) => a.currentSrc)).toContain("/__uniview_stream/");
 

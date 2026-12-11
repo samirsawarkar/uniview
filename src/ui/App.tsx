@@ -42,6 +42,8 @@ interface Tab {
   sessionId?: string;
   /** A tab restored from the last session that has not been loaded yet; it loads when first activated. */
   restore?: SavedTab;
+  /** This tab came from the saved session, so an external open of the same file reuses it. */
+  restoredFromSession?: boolean;
 }
 
 /** Ctrl+Shift+T keeps the 10 most recently closed tabs. */
@@ -98,7 +100,7 @@ export function App() {
     }).catch(() => {});
   }, [bridge]);
 
-  const openFiles = useCallback((files: FileSource[], replaceHome = true) => {
+  const openFiles = useCallback((files: FileSource[], replaceHome = true, forceNew = false) => {
     if (!files.length) return;
     const current = tabsRef.current;
     const next = [...current];
@@ -111,10 +113,13 @@ export function App() {
     for (const f of files) {
       const sessionId = (f as any).sessionId;
       const fPath = f.path;
-      // Only reload in place for agent opens (has sessionId); compare case-insensitively like Windows.
+      // Agent opens reload in place by path; a file the session is already waiting to restore (same opaque
+      // restore id) is that tab, not a second copy. Compare paths case-insensitively like Windows.
       const existingIdx = sessionId && fPath
         ? next.findIndex((t) => t.source?.path && norm(t.source.path) === norm(fPath))
-        : -1;
+        : f.restoreId && !forceNew
+          ? next.findIndex((t) => t.restore?.id === f.restoreId || (t.restoredFromSession && t.source?.restoreId === f.restoreId))
+          : -1;
       if (existingIdx >= 0) {
         const oldTab = next[existingIdx]!;
         if (oldTab.source) toRelease.push(oldTab.source);
@@ -127,6 +132,7 @@ export function App() {
           detection: keepDetection ? oldTab.detection : undefined,
           scopeId: (f as any).scopeId ?? scopeIdOf(f),
           sessionId,
+          restore: undefined,
         };
         focusedId = oldTab.id;
       } else {
@@ -408,6 +414,7 @@ export function App() {
             id: `restore-${Math.random().toString(36).slice(2)}`,
             source: null,
             restore: s,
+            restoredFromSession: true,
           }));
           const wanted = session.tabs[session.active]?.id;
           const index = Math.max(0, kept.findIndex((t) => t.id === wanted));
@@ -454,11 +461,15 @@ export function App() {
     bridge.restoreSession(pending.id).then(
       (source) => {
         restoring.current.delete(tabId);
-        if (!tabsRef.current.some((t) => t.id === tabId)) return source.release();
+        const tab = tabsRef.current.find((t) => t.id === tabId);
+        // An external open of the same file may have filled this tab while the load was in flight.
+        if (!tab || tab.restore?.id !== pending.id) return source.release();
         setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, source, restore: undefined } : t)));
       },
       () => {
         restoring.current.delete(tabId);
+        const current = tabsRef.current.find((t) => t.id === tabId);
+        if (!current || current.restore?.id !== pending.id) return;
         setNotice(`${pending.name} could not be reopened`);
         const prev = tabsRef.current;
         const i = prev.findIndex((t) => t.id === tabId);
@@ -854,7 +865,7 @@ export function App() {
     if (!tab?.source || tab.source.remote || tab.scopeId) return;
     if (tab.source.reopen) {
       void tab.source.reopen().then(
-        (fresh) => openFiles([fresh]),
+        (fresh) => openFiles([fresh], true, true),
         (err: Error) => setNotice(`Could not duplicate ${tab.source!.name}: ${err.message}`)
       );
       return;

@@ -777,6 +777,34 @@ describe("App shell", () => {
     expect(stored.tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
   });
 
+  it("an external open of a file the restored session is waiting for loads that tab instead of duplicating it", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({ tabs: [{ id: rid(1), name: "a.txt" }], active: 0 })
+    );
+    // The preload flushes argv opens on subscribe, before the lazy restore promise resolves.
+    mockBridge.onExternalOpen.mockImplementationOnce((cb: (files: any[]) => void) => {
+      externalOpenCb = cb;
+      cb([makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1))]);
+      return () => {
+        externalOpenCb = null;
+      };
+    });
+
+    await renderApp();
+    await flush();
+    await flush();
+    expect(titles()).toEqual(["a.txt"]);
+    expect(container.querySelectorAll('[data-testid="tab-view"]').length).toBe(1);
+
+    // A later open of the same file also reuses the loaded restored tab.
+    await openFiles(makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1)));
+    await flush();
+    expect(titles()).toEqual(["a.txt"]);
+    expect(JSON.parse(localStorage.getItem("uniview.session.v2")!).tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
+  });
+
   it("only the first window restores; a new window saves to its own slot", async () => {
     restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
     localStorage.setItem(
