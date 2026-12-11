@@ -9,10 +9,10 @@ const FX = join(process.cwd(), "fixtures", "generated");
 const FFMPEG = join(process.cwd(), "vendor", "ffmpeg", "win-x64", "ffmpeg.exe");
 
 test("desktop shell opens argv files, streams media and blocks the network", async () => {
-  const app = await electron.launch({ args: [".", join(FX, "deck.pptx"), join(FX, "tone.wav")], cwd: process.cwd() });
+  const app = await electron.launch({ args: [".", join(FX, "deck.pptx"), join(FX, "tone.wav"), join(FX, "pixel.png")], cwd: process.cwd() });
   try {
     const page = await app.firstWindow();
-    await expect(page.locator(".tab")).toHaveCount(2, { timeout: 20_000 });
+    await expect(page.locator(".tab")).toHaveCount(3, { timeout: 20_000 });
     await page.locator(".tab", { hasText: "deck.pptx" }).click();
     await expect(page.locator(".tab-panel:not([hidden]) .pptx-main [data-testid=slide]").first()).toContainText("Quarterly Review");
 
@@ -39,15 +39,10 @@ test("desktop shell opens argv files, streams media and blocks the network", asy
     expect(remote).toBe("blocked");
 
     // Images stream from uniview-file:// too; the CSP must allow them (Codex finding 1).
-    const img = await page.evaluate(async (path) => {
-      const api = (window as unknown as { uniview: { openPath(p: string): Promise<{ token: string; name: string }> } }).uniview;
-      const f = await api.openPath(path);
-      const el = new Image();
-      el.src = `uniview-file://${f.token}/${encodeURIComponent(f.name)}`;
-      await el.decode();
-      return el.naturalWidth;
-    }, join(FX, "pixel.png"));
-    expect(img).toBe(320);
+    await page.locator(".tab", { hasText: "pixel.png" }).click();
+    const image = page.locator('.tab-panel:not([hidden]) img[alt="pixel.png"]');
+    await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(320);
+    expect(await image.evaluate((el: HTMLImageElement) => el.currentSrc)).toMatch(/^uniview-file:\/\//);
 
     // The session itself refuses other hosts, independent of the page CSP. Use a server this test proves is
     // reachable, so "blocked" can only mean the policy refused it (not that the network was down).

@@ -1,9 +1,9 @@
-// Main-process session restore: the renderer asks by opaque id; main records only paths it saw the user open.
+// Main-process file opens: the renderer names files only by opaque ids main handed out.
 process.env.TEMP = "I:\\AES\\Temp";
 process.env.TMP = "I:\\AES\\Temp";
 
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const appEvent = { senderFrame: { url: "uniview://app/index.html" } };
@@ -11,8 +11,14 @@ const windowEvent = (id: number) => ({ sender: { id }, senderFrame: { url: "univ
 const evilEvent = { senderFrame: { url: "https://evil.example/" } };
 const fromApp = (e: any) => e?.senderFrame?.url === "uniview://app/index.html";
 const unknownId = "0".repeat(32);
+const UNC = "\\\\server\\share\\doc.txt";
 
-async function setup(dir: string, agentStore?: any, dialogPaths: string[] = []) {
+async function setup(
+  dir: string,
+  agentStore?: any,
+  dialogPaths: string[] = [],
+  statFile?: (path: string) => Promise<any>
+) {
   // @ts-expect-error plain ESM module without types
   const { GrantStore } = await import("../../electron/lib/core.mjs");
   // @ts-expect-error plain ESM module without types
@@ -21,7 +27,7 @@ async function setup(dir: string, agentStore?: any, dialogPaths: string[] = []) 
   const { createFileOpenHandlers } = await import("../../electron/main.mjs");
   const grants = new GrantStore();
   const sessions = createSessionStore({ file: join(dir, "userData", "session.json") });
-  const { handlers } = createFileOpenHandlers({
+  const fileOpen = createFileOpenHandlers({
     grants,
     sessions,
     isAgentPath: async (p: string) => Boolean(agentStore?.hasPath(p)),
@@ -30,10 +36,10 @@ async function setup(dir: string, agentStore?: any, dialogPaths: string[] = []) 
         dialogPaths.length ? { canceled: false, filePaths: dialogPaths } : { canceled: true, filePaths: [] },
     },
     BrowserWindow: { fromWebContents: () => null },
-    home: () => dir,
+    ...(statFile ? { statFile } : {}),
     fromApp,
   });
-  return { grants, sessions, handlers };
+  return { grants, sessions, handlers: fileOpen.handlers, userOpened: fileOpen.userOpened };
 }
 
 async function mediaController(grants: any, siblingPath: string) {
@@ -53,7 +59,7 @@ async function mediaController(grants: any, siblingPath: string) {
   });
 }
 
-describe("main process session restore", () => {
+describe("main process file opens", () => {
   let dir: string;
   let secret: string;
   let doc: string;
@@ -71,29 +77,31 @@ describe("main process session restore", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  it("never records a path the renderer supplies over IPC, so it cannot be restored", async () => {
-    const { handlers, sessions } = await setup(dir);
-    const opened = await handlers["uniview:open-path"](appEvent, secret);
-    expect(opened.restoreId).toBeUndefined();
-    await sessions.flush();
-    await expect(readFile(join(dir, "userData", "session.json"), "utf8")).rejects.toThrow();
-
-    await expect(handlers["uniview:session-restore"](appEvent, unknownId)).rejects.toThrow(
-      /not part of a saved session/i
-    );
-    await expect(handlers["uniview:session-restore"](appEvent, secret)).rejects.toThrow(
-      /not part of a saved session/i
-    );
+  it("has no channel that grants a renderer-named path", async () => {
+    const { handlers } = await setup(dir);
+    expect(handlers["uniview:open-path"]).toBeUndefined();
   });
 
-  it("refuses a tampered renderer request that names a path or an id main never handed out", async () => {
+  it("refuses a tampered request that names a path or an id main never handed out", async () => {
     const { handlers } = await setup(dir);
-    const restore = handlers["uniview:session-restore"];
-    await expect(restore(appEvent, secret)).rejects.toThrow(/not part of a saved session/i);
-    await expect(restore(appEvent, unknownId)).rejects.toThrow(/not part of a saved session/i);
-    await expect(restore(appEvent, { path: secret })).rejects.toThrow(/not part of a saved session/i);
+    const openRecent = handlers["uniview:open-recent"];
+    await expect(openRecent(appEvent, secret)).rejects.toThrow(/not part of a saved session/i);
+    await expect(openRecent(appEvent, unknownId)).rejects.toThrow(/not part of a saved session/i);
+    await expect(openRecent(appEvent, { path: secret })).rejects.toThrow(/not part of a saved session/i);
     // Unknown senders are refused before anything else, like every other channel.
-    expect(() => restore(evilEvent, unknownId)).toThrow(/unknown sender/i);
+    expect(() => openRecent(evilEvent, unknownId)).toThrow(/unknown sender/i);
+  });
+
+  it("opens a recorded file by its recents id; an unknown id is refused", async () => {
+    const first = await setup(dir, undefined, [doc]);
+    const [opened] = await first.handlers["uniview:pick"](appEvent);
+    expect(opened.restoreId).toMatch(/^[0-9a-f]{32}$/);
+
+    const recent = await first.handlers["uniview:open-recent"](appEvent, opened.restoreId);
+    expect(recent).toMatchObject({ name: "doc.txt", path: doc, size: 5, restoreId: opened.restoreId });
+    await expect(first.handlers["uniview:open-recent"](appEvent, unknownId)).rejects.toThrow(
+      /not part of a saved session/i
+    );
   });
 
   it("restores a file the user picked in the dialog, across a relaunch, and only while it still exists", async () => {
@@ -117,7 +125,7 @@ describe("main process session restore", () => {
     const [opened] = await handlers["uniview:drop"](appEvent, [doc]);
     expect(opened.restoreId).toMatch(/^[0-9a-f]{32}$/);
 
-    const restored = await handlers["uniview:session-restore"](appEvent, opened.restoreId);
+    const restored = await handlers["uniview:open-recent"](appEvent, opened.restoreId);
     expect(restored).toMatchObject({ name: "doc.txt", path: doc, size: 5 });
   });
 
@@ -125,6 +133,61 @@ describe("main process session restore", () => {
     const { handlers } = await setup(dir);
     await expect(handlers["uniview:drop"](appEvent, doc)).rejects.toThrow(/invalid paths/i);
     await expect(handlers["uniview:drop"](appEvent, [42])).rejects.toThrow(/invalid path/i);
+    await expect(handlers["uniview:drop"](appEvent, [])).rejects.toThrow(/invalid paths/i);
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "refuses a UNC path from the drop/preload channel but keeps one the user chose in the dialog or argv",
+    async () => {
+      const fakeStat = async (p: string) =>
+        p === UNC ? { isFile: () => true, size: 5 } : stat(p);
+      const { handlers, userOpened } = await setup(dir, undefined, [UNC], fakeStat);
+
+      // A compromised page can only hand File handles to the preload; a UNC path there is refused.
+      await expect(handlers["uniview:drop"](appEvent, [UNC])).rejects.toThrow(/network paths/i);
+
+      // The Open dialog and argv/open-with are main-originated user actions, so they still work.
+      const [picked] = await handlers["uniview:pick"](appEvent);
+      expect(picked).toMatchObject({ path: UNC, restoreId: expect.stringMatching(/^[0-9a-f]{32}$/) });
+      const restored = await handlers["uniview:open-recent"](appEvent, picked.restoreId);
+      expect(restored.path).toBe(UNC);
+
+      const fromArgv = await userOpened(UNC);
+      expect(fromArgv.restoreId).toBeTruthy();
+    }
+  );
+
+  it("openFile resolves a real File path inside the preload and refuses a page-built File", async () => {
+    const { handlers } = await setup(dir);
+    const src = await readFile(resolve(__dirname, "../../electron/preload.cjs"), "utf8");
+    const calls: any[][] = [];
+    let exposed: any;
+    const realFile = new File(["hello"], "doc.txt");
+    const fakeFile = new File(["evil"], "secret.txt");
+    const fakeElectron = {
+      contextBridge: { exposeInMainWorld: (_n: string, api: any) => (exposed = api) },
+      ipcRenderer: {
+        on() {},
+        send() {},
+        invoke: async (channel: string, ...args: any[]) => {
+          calls.push([channel, ...args]);
+          return handlers[channel](appEvent, ...args);
+        },
+      },
+      // Electron returns "" for a File built in JS; only a File the OS made has a disk path.
+      webUtils: { getPathForFile: (file: any) => (file === realFile ? doc : "") },
+    };
+    new Function("require", src)(() => fakeElectron);
+
+    await expect(exposed.openFile(fakeFile)).rejects.toThrow(/invalid paths/i);
+    expect(calls.at(-1)).toEqual(["uniview:drop", []]);
+    // A string is not a File: the isolated resolver refuses it rather than treating it as a path.
+    await expect(exposed.openFile(secret)).rejects.toThrow(/invalid paths/i);
+    expect(calls.at(-1)).toEqual(["uniview:drop", []]);
+
+    const [opened] = await exposed.openFile(realFile);
+    expect(opened).toMatchObject({ name: "doc.txt", path: doc, size: 5 });
+    expect(opened.restoreId).toMatch(/^[0-9a-f]{32}$/);
   });
 
   it("never records a file an agent was granted", async () => {
@@ -210,8 +273,8 @@ describe("main process session restore", () => {
     expect(opened.restoreId).toMatch(/^[0-9a-f]{32}$/);
     expect(await sessions.resolve(opened.restoreId)).toBe(sibling);
 
-    // A file the renderer merely named over open-path stays untrusted, so it cannot be recorded.
-    const named = await handlers["uniview:open-path"](appEvent, namedPath);
+    // A grant the renderer never earned over a user channel is untrusted, so it cannot be recorded.
+    const named = { token: grants.grant(namedPath, 5), path: namedPath, size: 5 };
     await expect(handlers["uniview:open-token"](appEvent, named.token)).rejects.toThrow(/not a file/i);
 
     // Its siblings cannot be confirmed either: the anchor grant itself is untrusted.
@@ -221,12 +284,11 @@ describe("main process session restore", () => {
     await expect(handlers["uniview:open-token"](appEvent, namedSibling.token)).rejects.toThrow(/not a file/i);
   });
 
-  it("does not record a sibling of an untrusted path when the sibling was already granted by name", async () => {
+  it("does not record a sibling of an untrusted grant when the sibling was already granted by name", async () => {
     const sibling = join(dir, "clip.mp4");
     await writeFile(sibling, "video");
     const { handlers, grants } = await setup(dir);
-    const named = await handlers["uniview:open-path"](appEvent, sibling);
-    expect(named.restoreId).toBeUndefined();
+    const named = { token: grants.grant(sibling, 5), path: sibling, size: 5 };
 
     const ctrl = await mediaController(grants, sibling);
     const [listed] = await ctrl.handlers["media:siblings"](appEvent, named.token);

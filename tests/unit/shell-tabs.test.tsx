@@ -12,7 +12,6 @@ import { mergeSessionSlot, saveSession } from "../../src/ui/session";
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 let externalOpenCb: ((files: any[]) => void) | null = null;
-const filesByPath: Record<string, { name: string; size: number }> = {};
 let sourceSeq = 0;
 
 const restorable: Record<string, { name: string; path: string }> = {};
@@ -43,10 +42,10 @@ function makeSource(
 const mockBridge = {
   kind: "electron" as const,
   pickFiles: vi.fn(async () => [] as any[]),
-  openPath: vi.fn(async (path: string) => {
-    const f = filesByPath[path];
-    if (!f) throw new Error("File not found");
-    return makeSource(f.name, path, f.size);
+  openRecent: vi.fn(async (id: string) => {
+    const f = restorable[id];
+    if (!f) throw new Error("Not part of a saved session");
+    return makeSource(f.name, f.path, 10, id);
   }),
   restoreSession: vi.fn(async (id: string) => {
     const f = restorable[id];
@@ -470,7 +469,6 @@ describe("App shell", () => {
     delete (mockBridge as any).sessionMissing;
     delete (mockBridge as any).openDropped;
     externalOpenCb = null;
-    for (const key of Object.keys(filesByPath)) delete filesByPath[key];
     for (const key of Object.keys(restorable)) delete restorable[key];
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -515,11 +513,10 @@ describe("App shell", () => {
     Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).map((t) => t.querySelector(".tab-title")?.textContent);
 
   it("restores by opaque id only, never by a path from renderer storage", async () => {
-    filesByPath["C:\\secret.txt"] = { name: "secret.txt", size: 1 };
     localStorage.setItem("uniview.session.v1", JSON.stringify({ tabs: ["C:\\secret.txt"], active: 0 }));
     await renderApp();
     await flush();
-    expect(mockBridge.openPath).not.toHaveBeenCalled();
+    expect(mockBridge.openRecent).not.toHaveBeenCalled();
     expect(mockBridge.restoreSession).not.toHaveBeenCalled();
     expect(titles()).toEqual(["New tab"]);
   });
@@ -602,10 +599,29 @@ describe("App shell", () => {
     expect(names.slice(1)).toEqual(recents.slice(0, 12).map((r) => r.name));
   });
 
-  it("reopens the last closed tab with Ctrl+Shift+T and keeps a stack", async () => {
-    filesByPath["C:\\docs\\a.txt"] = { name: "a.txt", size: 10 };
+  it("reopens a recent by its opaque id, and disables a path-only recent", async () => {
+    restorable[rid(7)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.recents.v1",
+      JSON.stringify([
+        { name: "a.txt", path: "C:\\docs\\a.txt", size: 10, openedAt: Date.now(), restoreId: rid(7) },
+        { name: "old.txt", path: "C:\\docs\\old.txt", size: 10, openedAt: Date.now() - 1000 },
+      ])
+    );
     await renderApp();
-    await openFiles(makeSource("a.txt", "C:\\docs\\a.txt"));
+    const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>(".recent-tile-open"));
+    expect(buttons[1]!.disabled).toBe(true);
+
+    await act(async () => buttons[0]!.click());
+    await flush();
+    expect(mockBridge.openRecent).toHaveBeenCalledWith(rid(7));
+    expect(titles()).toContain("a.txt");
+  });
+
+  it("reopens the last closed tab with Ctrl+Shift+T and keeps a stack", async () => {
+    const reopen = vi.fn(async () => makeSource("a.txt", "C:\\docs\\a.txt", 10));
+    await renderApp();
+    await openFiles(makeSource("a.txt", "C:\\docs\\a.txt", 10, undefined, reopen));
     expect(container.querySelectorAll('[role="tab"]').length).toBe(1);
 
     await act(async () => {
@@ -622,7 +638,7 @@ describe("App shell", () => {
     const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
     expect(tabs.length).toBe(1);
     expect(tabs[0]!.querySelector(".tab-title")?.textContent).toBe("a.txt");
-    expect(mockBridge.openPath).toHaveBeenCalledWith("C:\\docs\\a.txt");
+    expect(reopen).toHaveBeenCalledTimes(1);
   });
 
   it("closes the window with Ctrl+Shift+W", async () => {
@@ -884,8 +900,7 @@ describe("App shell", () => {
       pickFiles: vi.fn(async () => [
         { token: "t1", name: "a.txt", path: "C:\\docs\\a.txt", size: 10, restoreId },
       ]),
-      // A plain reopen loses the session id; only restoreSession keeps the tab restorable.
-      openPath: vi.fn(async (path: string) => ({ token: "t2", name: "a.txt", path, size: 11 })),
+      // A plain regrant loses the session id; only restoreSession keeps the tab restorable.
       restoreSession: vi.fn(async (id: string) => ({
         token: "t3",
         name: "a.txt",
@@ -912,7 +927,6 @@ describe("App shell", () => {
     });
     await flush();
 
-    expect(api.openPath).not.toHaveBeenCalled();
     expect(api.restoreSession).toHaveBeenCalledWith(restoreId);
     const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
     expect(stored.tabs).toEqual([{ id: restoreId, name: "a.txt" }]);

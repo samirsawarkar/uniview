@@ -480,10 +480,17 @@ describe("Packet P17c: app-agents wiring factory", () => {
     expect(result.reviewId).toBeDefined();
   });
 
-  it("toSource().reopen() for agent-scoped source calls reopenAgent and never openPath", async () => {
-    // Mutation: toSource().reopen() unconditionally calling openPath(f.path) for agent-scoped sources
+  it("toSource().reopen() uses the agent scope for agent files and the restore id for user files, never a path", async () => {
+    // Mutation: toSource().reopen() building a grant from f.path instead of server-held ids
+    const restoreId = "a".repeat(32);
     const fakeApi = {
-      openPath: vi.fn(async (p: string) => ({ token: "user-token", name: "user.txt", path: p, size: 10 })),
+      restoreSession: vi.fn(async (id: string) => ({
+        token: "user-token-2",
+        name: "user.txt",
+        path: "/user.txt",
+        size: 12,
+        restoreId: id,
+      })),
       reopenAgent: vi.fn(async (scopeId: string, token: string) => ({
         token,
         name: "agent.txt",
@@ -501,17 +508,18 @@ describe("Packet P17c: app-agents wiring factory", () => {
     expect(agentSource.reopen).toBeDefined();
     const reopenedAgent = await agentSource.reopen!();
     expect(fakeApi.reopenAgent).toHaveBeenCalledWith("scope-1", "tok-1");
-    expect(fakeApi.openPath).not.toHaveBeenCalled();
+    expect(fakeApi.restoreSession).not.toHaveBeenCalled();
     expect(reopenedAgent.name).toBe("agent.txt");
 
-    // 2. User source without scopeId
-    fakeApi.openPath.mockClear();
+    // 2. User source reopens from main's record by opaque id
+    fakeApi.restoreSession.mockClear();
     fakeApi.reopenAgent.mockClear();
-    const userFile = { token: "user-tok", name: "user.txt", path: "/user.txt", size: 10 };
+    const userFile = { token: "user-tok", name: "user.txt", path: "/user.txt", size: 10, restoreId };
     const userSource = toSource(userFile);
-    await userSource.reopen!();
-    expect(fakeApi.openPath).toHaveBeenCalledWith("/user.txt");
+    const reopenedUser = await userSource.reopen!();
+    expect(fakeApi.restoreSession).toHaveBeenCalledWith(restoreId);
     expect(fakeApi.reopenAgent).not.toHaveBeenCalled();
+    expect(reopenedUser.size).toBe(12);
   });
 
   it("shutdown dismissal: quit with undecided local and agent review records dismissed for both and quits after 3s even if dismissal hangs", async () => {
