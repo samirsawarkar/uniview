@@ -5,7 +5,7 @@ import { strToU8, zipSync } from "fflate";
 import ZipViewer, { readBoundedFromSource } from "../../src/viewers/ZipViewer";
 import { TooLargeError } from "../../src/core/errors";
 import { detect } from "../../src/core/detect";
-import { MAX_PACKAGE_BYTES } from "../../src/core/zip";
+import { MAX_PACKAGE_BYTES, MAX_SHOWN_NAME, MAX_TREE_DEPTH } from "../../src/core/zip";
 import type { Detection, FileSource } from "../../src/core/types";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -364,6 +364,54 @@ describe("ZipViewer", () => {
     key("End");
     expect(rows().some((row) => row.textContent?.includes("padding.bin"))).toBe(true);
   });
+
+  it("opens an archive with a 60 KB name in a bounded tree instead of hanging", async () => {
+    const bytes = zipSync({ [`${"a/".repeat(30_000)}x`]: strToU8("deep") });
+    // Warm the renderer once so the measurement is the archive, not jsdom's first mount.
+    await render(rangeSource(sampleZip()));
+    act(() => root.unmount());
+    root = createRoot(container);
+    const started = performance.now();
+    await render(rangeSource(bytes, "hostile.zip"));
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(300);
+    const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
+    // Expanding all the way down stops at the depth cap: one node per level, never thousands.
+    for (let i = 0; i < 200; i++) {
+      const chevron = tree.querySelector('button[aria-label="Expand folder"]');
+      if (!chevron) break;
+      click(chevron);
+    }
+    const nodes = tree.querySelectorAll('[role="treeitem"]');
+    expect(nodes.length).toBeLessThanOrEqual(MAX_TREE_DEPTH + 1);
+    expect(nodes[nodes.length - 1]!.querySelector(".uv-zip-tree-count")!.textContent).toBe("1");
+    // The deepest shown folder holds the file, shown flattened under its capped full name.
+    const deepest = nodes[nodes.length - 1]!.querySelector<HTMLElement>(".uv-zip-tree-label")!;
+    click(deepest);
+    expect(names()).toHaveLength(1);
+    expect(names()[0]!.length).toBeLessThanOrEqual(MAX_SHOWN_NAME + 1);
+    expect(names()[0]!.endsWith("…")).toBe(true);
+    // Extraction still uses the raw name, so the file opens with its real leaf.
+    dblclick(rows()[0]!);
+    await tick();
+    expect(opened.map((file) => file.name)).toEqual(["x"]);
+    expect(new TextDecoder().decode(await opened[0]!.readAll())).toBe("deep");
+  }, 60_000);
+
+  it("opens 50,000 entries at depth 20 within the time bound", async () => {
+    const prefix = Array.from({ length: 20 }, (_, i) => `l${i + 1}`).join("/");
+    const files: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 50_000; i++) files[`${prefix}/f${i}.txt`] = strToU8("x");
+    const bytes = zipSync(files, { level: 0 });
+    const started = performance.now();
+    await render(rangeSource(bytes, "wide.zip"));
+    expect(performance.now() - started).toBeLessThan(2000);
+    const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
+    expect(tree.textContent).toContain("l1");
+    expect(tree.textContent).toContain("50000");
+    expect(container.textContent).toContain("50000 files");
+    expect(names()).toEqual(["l1"]);
+  }, 60_000);
 
   it("falls back to a checked full read when the shell does not know the size", async () => {
     await render(fullSource(sampleZip()));
