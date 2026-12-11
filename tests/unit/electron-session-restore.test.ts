@@ -1,10 +1,13 @@
 // Main-process session restore: the renderer asks by opaque id; main records only paths it saw the user open.
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+process.env.TEMP = "I:\\AES\\Temp";
+process.env.TMP = "I:\\AES\\Temp";
+
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 const appEvent = { senderFrame: { url: "uniview://app/index.html" } };
+const windowEvent = (id: number) => ({ sender: { id }, senderFrame: { url: "uniview://app/index.html" } });
 const evilEvent = { senderFrame: { url: "https://evil.example/" } };
 const fromApp = (e: any) => e?.senderFrame?.url === "uniview://app/index.html";
 const unknownId = "0".repeat(32);
@@ -56,7 +59,8 @@ describe("main process session restore", () => {
   let doc: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(os.tmpdir(), "uniview-session-"));
+    await mkdir(process.env.TEMP!, { recursive: true });
+    dir = await mkdtemp(join(process.env.TEMP!, "uniview-session-"));
     secret = join(dir, "secret.txt");
     doc = join(dir, "doc.txt");
     await writeFile(secret, "top secret");
@@ -140,6 +144,30 @@ describe("main process session restore", () => {
     expect(record).not.toContain("secret.txt");
   });
 
+  it("refuses record-tab for an agent-granted file whatever token it carries", async () => {
+    // @ts-expect-error plain ESM module without types
+    const { AgentGrantStore } = await import("../../electron/lib/agent-paths.mjs");
+    const agent = new AgentGrantStore();
+    agent.grant(agent.openScope(), { handle: undefined, canonical: secret, size: 10 });
+    const { handlers, sessions } = await setup(dir, agent, [secret]);
+
+    const [file] = await handlers["uniview:pick"](appEvent);
+    expect(file.path).toBe(secret);
+    await expect(handlers["uniview:record-tab"](appEvent, file.token)).rejects.toThrow(/not a file/i);
+    await sessions.flush();
+    await expect(readFile(join(dir, "userData", "session.json"), "utf8")).rejects.toThrow();
+  });
+
+  it("binds a restore id to the window that first restores it", async () => {
+    const first = await setup(dir, undefined, [doc]);
+    const [opened] = await first.handlers["uniview:pick"](windowEvent(1));
+    const restore = first.handlers["uniview:session-restore"];
+
+    await expect(restore(windowEvent(2), opened.restoreId)).rejects.toThrow(/not part of a saved session/i);
+    const restored = await restore(windowEvent(1), opened.restoreId);
+    expect(restored).toMatchObject({ name: "doc.txt", path: doc, restoreId: opened.restoreId });
+  });
+
   it("reports session ids whose files no longer exist without granting anything", async () => {
     const { handlers, grants } = await setup(dir, undefined, [doc]);
     const [opened] = await handlers["uniview:pick"](appEvent);
@@ -153,7 +181,7 @@ describe("main process session restore", () => {
     expect(grants.get(opened.token)?.path).toBe(doc);
   });
 
-  it("records a media sibling opened as a tab from a trusted file, never from a renderer-named path", async () => {
+  it("records a media sibling only after the user opens it, never from the listing", async () => {
     const sibling = join(dir, "clip.mp4");
     const otherSibling = join(dir, "other.mp4");
     const namedPath = join(dir, "named.txt");
@@ -165,18 +193,27 @@ describe("main process session restore", () => {
 
     const ctrl = await mediaController(grants, sibling);
     const [listed] = await ctrl.handlers["media:siblings"](appEvent, anchor.token);
-    expect(listed.recordable).toBe(true);
-    const id = await handlers["uniview:record-tab"](appEvent, listed.token);
-    expect(await sessions.resolve(id)).toBe(sibling);
+    // Listing gives the renderer a token but does not make it recordable.
+    expect(listed.recordable).toBeUndefined();
+    expect(listed.sibling).toBe(true);
+    await expect(handlers["uniview:record-tab"](appEvent, listed.token)).rejects.toThrow(/not a file/i);
+    await sessions.flush();
+    expect(await readFile(join(dir, "userData", "session.json"), "utf8")).not.toContain("clip.mp4");
+
+    // Opening the sibling as a tab is the user navigating to it; main confirms its provenance and records it.
+    const opened = await handlers["uniview:open-token"](appEvent, listed.token);
+    expect(opened.restoreId).toMatch(/^[0-9a-f]{32}$/);
+    expect(await sessions.resolve(opened.restoreId)).toBe(sibling);
 
     // A file the renderer merely named over open-path stays untrusted, so it cannot be recorded.
     const named = await handlers["uniview:open-path"](appEvent, namedPath);
     await expect(handlers["uniview:record-tab"](appEvent, named.token)).rejects.toThrow(/not a file/i);
 
-    // Its siblings are not recordable either: the anchor grant itself is untrusted.
+    // Its siblings cannot be confirmed either: the anchor grant itself is untrusted.
     const ctrl2 = await mediaController(grants, otherSibling);
     const [namedSibling] = await ctrl2.handlers["media:siblings"](appEvent, named.token);
-    expect(namedSibling.recordable).toBeUndefined();
+    expect(namedSibling.sibling).toBeUndefined();
+    await expect(handlers["uniview:open-token"](appEvent, namedSibling.token)).rejects.toThrow(/not a file/i);
     await expect(handlers["uniview:record-tab"](appEvent, namedSibling.token)).rejects.toThrow(/not a file/i);
   });
 

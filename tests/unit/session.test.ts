@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { clearSession, loadSession, mergeSessionSlot, saveSession } from "../../src/ui/session";
+import { loadSession, mergeSessionSlot, saveSession } from "../../src/ui/session";
 
 const A = "a".repeat(32);
 const B = "b".repeat(32);
@@ -40,8 +40,6 @@ describe("session storage", () => {
     expect(loadSession()).toEqual({ tabs: [{ id: A, name: "a" }], active: 0 });
     saveSession([], 0);
     expect(localStorage.getItem("uniview.session.v2")).toBeNull();
-    clearSession();
-    expect(loadSession()).toBeNull();
   });
 
   it("keeps at most 50 tabs on save and on read", () => {
@@ -66,6 +64,19 @@ describe("session storage", () => {
       { id: B, name: "b.png" },
     ]);
     expect(localStorage.getItem("uniview.session.v2:w1")).toBeNull();
+  });
+
+  it("keeps a closed window's tabs when the main slot saves again", () => {
+    saveSession([{ id: A, name: "a.pdf" }], 0);
+    saveSession([{ id: B, name: "b.png" }], 0, "w1");
+    mergeSessionSlot("w1");
+
+    // The first window saving its own tabs must not overwrite the merged ones.
+    saveSession([{ id: A, name: "a.pdf" }], 0);
+    expect(loadSession()!.tabs).toEqual([
+      { id: A, name: "a.pdf" },
+      { id: B, name: "b.png" },
+    ]);
   });
 
   it("never merges the main slot into itself", () => {

@@ -33,17 +33,20 @@ export class GrantStore {
   /**
    * @param {string} path
    * @param {number} size
-   * @param {{ recordable?: boolean }} [opts] recordable marks a grant whose path main may add to its session record
+   * @param {{ recordable?: boolean, siblingOf?: string }} [opts] recordable marks a grant whose path main may add
+   *   to its session record; siblingOf names the user-opened file whose media sibling list handed out this grant.
    */
-  grant(path, size, { recordable = false } = {}) {
+  grant(path, size, { recordable = false, siblingOf } = {}) {
     const key = process.platform === "win32" ? path.toLowerCase() : path;
     const existing = this.#byPath.get(key);
     if (existing) {
       existing.size = size;
+      if (recordable) existing.recordable = true;
+      if (siblingOf) existing.siblingOf = siblingOf;
       return existing.token;
     }
     const token = randomBytes(16).toString("hex");
-    const entry = { token, path, size, recordable };
+    const entry = { token, path, size, recordable, ...(siblingOf ? { siblingOf } : {}) };
     this.#byToken.set(token, entry);
     this.#byPath.set(key, entry);
     return token;

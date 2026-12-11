@@ -50,6 +50,29 @@ describe("Electron source reopen", () => {
     delete (window as any).uniview;
   });
 
+  it("reopens through the restore id so the file stays in the session", async () => {
+    const restoreId = "a".repeat(32);
+    (fakeApi as any).pickFiles = vi.fn(async () => [
+      { token: "token-9", name: "test.txt", path: "/path/to/test.txt", size: 10, restoreId },
+    ]);
+    (fakeApi as any).restoreSession = vi.fn(async (id: string) => ({
+      token: "token-10",
+      name: "test.txt",
+      path: "/path/to/test.txt",
+      size: 11,
+      restoreId: id,
+    }));
+
+    const bridge = createElectronBridge();
+    const [source] = await bridge.pickFiles();
+    expect(source!.restoreId).toBe(restoreId);
+
+    const reopened = await source!.reopen!();
+    expect((fakeApi as any).restoreSession).toHaveBeenCalledWith(restoreId);
+    expect(fakeApi.openPath).not.toHaveBeenCalled();
+    expect(reopened.restoreId).toBe(restoreId);
+  });
+
   // Catches: reopen reusing the old size or token
   it("returns fresh source with current size and bytes after file grows", async () => {
     const bridge = createElectronBridge();

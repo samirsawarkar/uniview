@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld("uniview", {
   openPath: (path) => ipcRenderer.invoke("uniview:open-path", String(path)),
   restoreSession: (id) => ipcRenderer.invoke("uniview:session-restore", String(id)),
   recordTab: (token) => ipcRenderer.invoke("uniview:record-tab", String(token)),
+  openToken: (token) => ipcRenderer.invoke("uniview:open-token", String(token)),
   sessionMissing: (ids) =>
     ipcRenderer.invoke("uniview:session-missing", Array.isArray(ids) ? ids.map(String).slice(0, 50) : []),
   windowSession,

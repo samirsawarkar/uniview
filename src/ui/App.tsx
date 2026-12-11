@@ -86,9 +86,20 @@ export function App() {
   const sessionSlot = bridge.windowSession?.id ?? "main";
   const restoreSessionOnLaunch = bridge.windowSession?.restore ?? true;
 
-  /** Media siblings of a trusted open can join the session record once they become a tab. */
+  /** Main-marked files can join the session record once they become a tab; a listed sibling first needs main to
+   * confirm the user opened it, so listing a folder's media never records anything by itself. */
   const recordRestorable = useCallback((f: FileSource) => {
-    if (f.restoreId || !f.recordable || !bridge.recordTab) return;
+    if (f.restoreId) return;
+    if (f.sibling && bridge.openToken) {
+      void bridge.openToken(f).then((id) => {
+        if (!id) return;
+        f.restoreId = id;
+        f.sibling = false;
+        setTabs((prev) => prev.map((t) => (t.source === f ? { ...t, source: f } : t)));
+      }).catch(() => {});
+      return;
+    }
+    if (!f.recordable || !bridge.recordTab) return;
     void bridge.recordTab(f).then((id) => {
       if (!id) return;
       f.restoreId = id;
@@ -221,9 +232,9 @@ export function App() {
   const rememberClosed = useCallback((tab: Tab) => {
     let entry: ClosedEntry | null = null;
     if (tab.page) entry = { kind: "page", page: tab.page };
-    // Agent-scoped files reopen through their scope, never as a user path grant.
+    // Reopen through the shell so the file keeps its restore id (and agent files their scope).
+    else if (tab.source && !tab.source.remote && tab.source.reopen) entry = { kind: "reopen", reopen: tab.source.reopen, name: tab.source.name };
     else if (tab.source && !tab.source.remote && !tab.scopeId && tab.source.path) entry = { kind: "path", path: tab.source.path };
-    else if (tab.source?.reopen) entry = { kind: "reopen", reopen: tab.source.reopen, name: tab.source.name };
     if (!entry) return;
     closedTabs.current = [entry, ...closedTabs.current].slice(0, 10);
   }, []);
@@ -849,8 +860,16 @@ export function App() {
 
   const duplicateTab = useCallback((id: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);
-    if (tab?.source && !tab.source.remote && !tab.scopeId && tab.source.path) void openPath(tab.source.path);
-  }, [openPath]);
+    if (!tab?.source || tab.source.remote || tab.scopeId) return;
+    if (tab.source.reopen) {
+      void tab.source.reopen().then(
+        (fresh) => openFiles([fresh]),
+        (err: Error) => setNotice(`Could not duplicate ${tab.source!.name}: ${err.message}`)
+      );
+      return;
+    }
+    if (tab.source.path) void openPath(tab.source.path);
+  }, [openFiles, openPath]);
 
   const revealTab = (id: string) => {
     const tab = tabsRef.current.find((t) => t.id === id);

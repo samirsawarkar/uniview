@@ -6,6 +6,7 @@ import { TabStrip, type StripTab } from "../../src/ui/tabs/TabStrip";
 import { moveTab } from "../../src/ui/tabs/tab-order";
 import { dayBucket, relativeTime } from "../../src/ui/tabs/relative-time";
 import { loadPinned, recentPinKey, savePinned } from "../../src/ui/tabs/pinned";
+import { mergeSessionSlot, saveSession } from "../../src/ui/session";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,7 +17,14 @@ let sourceSeq = 0;
 const restorable: Record<string, { name: string; path: string }> = {};
 const rid = (n: number) => n.toString(16).padStart(32, "0");
 
-function makeSource(name: string, path?: string, size = 2048, restoreId?: string, recordable?: boolean) {
+function makeSource(
+  name: string,
+  path?: string,
+  size = 2048,
+  restoreId?: string,
+  recordable?: boolean,
+  reopen?: () => Promise<any>
+) {
   sourceSeq += 1;
   return {
     id: `src-${sourceSeq}`,
@@ -25,6 +33,7 @@ function makeSource(name: string, path?: string, size = 2048, restoreId?: string
     size,
     restoreId,
     ...(recordable ? { recordable } : {}),
+    ...(reopen ? { reopen } : {}),
     readAll: vi.fn(async () => new ArrayBuffer(0)),
     readRange: vi.fn(async () => new ArrayBuffer(0)),
     url: vi.fn(async () => `blob:${name}`),
@@ -459,6 +468,7 @@ describe("App shell", () => {
     delete (window as any).uniview;
     delete (mockBridge as any).windowSession;
     delete (mockBridge as any).recordTab;
+    delete (mockBridge as any).openToken;
     delete (mockBridge as any).sessionMissing;
     delete (mockBridge as any).openDropped;
     externalOpenCb = null;
@@ -477,6 +487,7 @@ describe("App shell", () => {
     delete (window as any).uniview;
     delete (mockBridge as any).windowSession;
     delete (mockBridge as any).recordTab;
+    delete (mockBridge as any).openToken;
     delete (mockBridge as any).sessionMissing;
     delete (mockBridge as any).openDropped;
     container.remove();
@@ -841,17 +852,112 @@ describe("App shell", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("2 files could not be reopened");
   });
 
-  it("records a media sibling when it becomes a tab, so the session can restore it", async () => {
+  it("records a main-marked recordable file when it becomes a tab, so the session can restore it", async () => {
     (mockBridge as any).recordTab = vi.fn(async () => rid(9));
     await renderApp();
 
-    const sibling = makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30, undefined, true);
-    await openFiles(sibling);
+    const file = makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30, undefined, true);
+    await openFiles(file);
     await flush();
 
-    expect((mockBridge as any).recordTab).toHaveBeenCalledWith(sibling);
+    expect((mockBridge as any).recordTab).toHaveBeenCalledWith(file);
     const stored = localStorage.getItem("uniview.session.v2");
     expect(stored).toBeTruthy();
     expect(JSON.parse(stored!).tabs).toEqual([{ id: rid(9), name: "clip2.mp4" }]);
+  });
+
+  it("asks main to confirm a media sibling when the user opens it as a tab", async () => {
+    (mockBridge as any).openToken = vi.fn(async () => rid(9));
+    (mockBridge as any).recordTab = vi.fn();
+    await renderApp();
+
+    const sibling = { ...makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30), sibling: true };
+    await openFiles(sibling);
+    await flush();
+
+    expect((mockBridge as any).openToken).toHaveBeenCalledWith(sibling);
+    expect((mockBridge as any).recordTab).not.toHaveBeenCalled();
+    const stored = localStorage.getItem("uniview.session.v2");
+    expect(JSON.parse(stored!).tabs).toEqual([{ id: rid(9), name: "clip2.mp4" }]);
+  });
+
+  it("keeps a second window's tabs after the first window saves again", async () => {
+    await renderApp();
+    await flush();
+
+    // Window 2 saves into its own slot, then closes and folds its slot into the main one.
+    saveSession([{ id: rid(2), name: "b.txt" }], 0, "w1");
+    mergeSessionSlot("w1");
+
+    // The still-open first window saves its own tabs; window 2's tabs must survive.
+    await openFiles(makeSource("c.txt", "C:\\docs\\c.txt", 10, rid(3)));
+    await flush();
+
+    const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(stored.tabs.map((t: { id: string }) => t.id)).toEqual([rid(3), rid(2)]);
+  });
+
+  it("keeps the tab in the next session save after Ctrl+R", async () => {
+    await renderApp();
+    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
+      makeSource("a.txt", "C:\\docs\\a.txt", 11, rid(1))
+    );
+    await openFiles(source);
+    await flush();
+
+    await act(async () => {
+      press("r", { ctrlKey: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await flush();
+
+    const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(stored.tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
+  });
+
+  it("keeps the tab in the next session save after reopening it from the closed stack", async () => {
+    await renderApp();
+    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
+      makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1))
+    );
+    await openFiles(source);
+    await act(async () => {
+      press("w", { ctrlKey: true });
+    });
+
+    await act(async () => {
+      press("T", { ctrlKey: true, shiftKey: true });
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await flush();
+
+    const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(stored.tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
+  });
+
+  it("keeps the tab in the next session save after Duplicate", async () => {
+    await renderApp();
+    const source = makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1), false, async () =>
+      makeSource("a.txt", "C:\\docs\\a.txt", 10, rid(1))
+    );
+    await openFiles(source);
+    await flush();
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[role="tab"]')!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+      );
+    });
+    const duplicate = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (b) => b.textContent === "Duplicate"
+    )!;
+    await act(async () => {
+      duplicate.click();
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    await flush();
+
+    const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(stored.tabs.map((t: { id: string }) => t.id)).toEqual([rid(1), rid(1)]);
   });
 });

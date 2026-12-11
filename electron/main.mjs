@@ -127,11 +127,14 @@ export function createFileOpenHandlers({
   home = () => os.homedir(),
   fromApp: checkApp = fromApp,
 }) {
-  async function userOpened(path) {
-    const file = await grantFile(path, store, true);
-    if (sessions && !(await isAgentPath(path))) {
+  const windowIdOf = (event) => BW?.fromWebContents?.(event.sender)?.id ?? event.sender?.id ?? 0;
+  async function userOpened(path, windowId) {
+    // Provenance first: a file an agent holds is never markable, whatever token it later gets.
+    const agent = await isAgentPath(path);
+    const file = await grantFile(path, store, !agent);
+    if (sessions && !agent) {
       try {
-        file.restoreId = await sessions.record(path);
+        file.restoreId = await sessions.record(path, { windowId, userOpened: true });
       } catch {}
     }
     return file;
@@ -143,15 +146,15 @@ export function createFileOpenHandlers({
         const parent = BW.fromWebContents(event.sender);
         const res = await dlg.showOpenDialog(parent, { properties: ["openFile", "multiSelections"], title: "Open files" });
         if (res.canceled) return [];
-        return Promise.all(res.filePaths.map(userOpened));
+        return Promise.all(res.filePaths.map((path) => userOpened(path, windowIdOf(event))));
       }, checkApp),
       // The preload turns real OS File handles into paths with webUtils.getPathForFile before calling this.
-      "uniview:drop": guard(async (_e, paths) => {
+      "uniview:drop": guard(async (event, paths) => {
         if (!Array.isArray(paths) || !paths.length || paths.length > 100) throw new Error("Invalid paths");
         return Promise.all(
           paths.map((path) => {
             if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-            return userOpened(path);
+            return userOpened(path, windowIdOf(event));
           })
         );
       }, checkApp),
@@ -159,16 +162,37 @@ export function createFileOpenHandlers({
         if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
         return grantFile(path.startsWith("~") ? join(home(), path.slice(1)) : path, store);
       }, checkApp),
-      "uniview:session-restore": guard(async (_e, id) => {
-        const path = sessions ? await sessions.resolve(id) : undefined;
+      "uniview:session-restore": guard(async (event, id) => {
+        const windowId = windowIdOf(event);
+        const path = sessions ? await sessions.resolve(id, windowId) : undefined;
         if (!path) throw new Error("Not part of a saved session");
         return { ...(await grantFile(path, store, true)), restoreId: id };
       }, checkApp),
-      // The token is one main minted for a media sibling of a file the user opened; the renderer never sends a path.
-      "uniview:record-tab": guard(async (_e, token) => {
+      // The token is one main minted for a file the user opened; the renderer never sends a path.
+      "uniview:record-tab": guard(async (event, token) => {
         const entry = store.get(token);
         if (!sessions || !entry || entry.handle || !entry.recordable) throw new Error("Not a file the user opened");
-        return sessions.record(entry.path);
+        if (await isAgentPath(entry.path)) throw new Error("Not a file the user opened");
+        return sessions.record(entry.path, { windowId: windowIdOf(event), userOpened: true });
+      }, checkApp),
+      // A sibling is only promoted when the renderer opens it as a tab and main confirms it came from the
+      // sibling list of a file the user opened; listing siblings alone never records anything.
+      "uniview:open-token": guard(async (event, token) => {
+        const entry = store.get(token);
+        const anchor = entry?.siblingOf ? store.get(entry.siblingOf) : undefined;
+        if (!sessions || !entry || entry.handle || !anchor || anchor.handle || !anchor.recordable) {
+          throw new Error("Not a file the user opened");
+        }
+        if (await isAgentPath(entry.path)) throw new Error("Not a file the user opened");
+        entry.recordable = true;
+        entry.siblingOf = undefined;
+        return {
+          token: entry.token,
+          name: basename(entry.path),
+          path: entry.path,
+          size: entry.size,
+          restoreId: await sessions.record(entry.path, { windowId: windowIdOf(event), userOpened: true }),
+        };
       }, checkApp),
       // Stat-only existence pass for the saved tabs: no grants, no reads.
       "uniview:session-missing": guard(async (_e, ids) => {
@@ -473,14 +497,15 @@ export function createMediaControllers({
       if (!resolved) throw new Error("Request refused: unknown token");
       if (resolved.isAgent) return [];
       const list = await mediaFiles.siblings(resolved.path);
-      // Siblings of a file main saw the user open may join the session record when they become tabs.
-      const recordable = Boolean(grants.get(token)?.recordable);
+      // Listing only remembers where a sibling came from; it never marks one recordable. The renderer must ask
+      // main to open the token when the user navigates to it, and main then confirms this trusted anchor.
+      const trusted = !resolved.isAgent && Boolean(grants.get(token)?.recordable);
       return list.map((s) => ({
-        token: grants.grant(s.path, s.size, { recordable }),
+        token: grants.grant(s.path, s.size, trusted ? { siblingOf: token } : {}),
         name: s.name,
         path: s.path,
         size: s.size,
-        ...(recordable ? { recordable: true } : {}),
+        ...(trusted ? { sibling: true } : {}),
       }));
     }),
 

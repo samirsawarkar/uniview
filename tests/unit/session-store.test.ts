@@ -1,5 +1,7 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+process.env.TEMP = "I:\\AES\\Temp";
+process.env.TMP = "I:\\AES\\Temp";
+
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM module without types
@@ -12,7 +14,8 @@ describe("session.json storage", () => {
   let file: string;
 
   beforeEach(async () => {
-    dir = await mkdtemp(join(os.tmpdir(), "uniview-store-"));
+    await mkdir(process.env.TEMP!, { recursive: true });
+    dir = await mkdtemp(join(process.env.TEMP!, "uniview-store-"));
     file = join(dir, "session.json");
   });
 
@@ -82,5 +85,44 @@ describe("session.json storage", () => {
     await store.flush();
     const saved = JSON.parse(await readFile(file, "utf8"));
     expect(saved.entries).toHaveLength(50);
+  });
+
+  it("drops device, injected UNC, relative, NUL and over-long paths on read", async () => {
+    const entries = [
+      { id: id(1), path: "\\\\.\\pipe\\evil" },
+      { id: id(2), path: "\\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1\\secret.txt" },
+      { id: id(3), path: "\\\\server\\share\\x.txt" },
+      { id: id(4), path: "relative\\x.txt" },
+      { id: id(5), path: "C:\\bad\0name.txt" },
+      { id: id(6), path: "C:\\" + "a".repeat(32767) },
+      { id: id(7), path: "C:\\good.txt" },
+    ];
+    await writeFile(file, JSON.stringify({ entries }));
+
+    const store = createSessionStore({ file });
+    expect(await store.resolve(id(7))).toBe("C:\\good.txt");
+    for (const n of [1, 2, 3, 4, 5, 6]) {
+      expect(await store.resolve(id(n))).toBeUndefined();
+    }
+  });
+
+  it("keeps a UNC path only when the user opened it that way", async () => {
+    const store = createSessionStore({ file });
+    const unc = "\\\\server\\share\\x.txt";
+    const openedId = await store.record(unc, { userOpened: true });
+    await store.flush();
+
+    const next = createSessionStore({ file });
+    expect(await next.resolve(openedId)).toBe(unc);
+
+    await expect(store.record(unc)).rejects.toThrow(/invalid session path/i);
+    await expect(store.record("\\\\.\\pipe\\evil", { userOpened: true })).rejects.toThrow(/invalid session path/i);
+  });
+
+  it("binds a restore id to the first window that restores it", async () => {
+    const store = createSessionStore({ file });
+    const openedId = await store.record("C:\\docs\\a.txt");
+    expect(await store.resolve(openedId, 1)).toBe("C:\\docs\\a.txt");
+    expect(await store.resolve(openedId, 2)).toBeUndefined();
   });
 });
