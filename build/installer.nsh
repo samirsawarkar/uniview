@@ -51,7 +51,6 @@ u_${EXT}_friendly_done:
   WriteRegStr SHELL_CONTEXT "Software\Classes\UniView.${EXT}\shell\open\command" "" '"$appExe" "%1"'
   WriteRegStr SHELL_CONTEXT "Software\UniView\Capabilities\FileAssociations" ".${EXT}" "UniView.${EXT}"
   WriteRegNone SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "UniView.${EXT}"
-  DeleteRegValue SHELL_CONTEXT "Software\Classes\.${EXT}\OpenWithProgids" "UniView.Document"
   WriteRegStr SHELL_CONTEXT "Software\UniView\PrevHandlers\.${EXT}" "ProgId" "$0"
   WriteRegStr SHELL_CONTEXT "Software\UniView\PrevHandlers\.${EXT}" "Icon" "$2"
 !macroend
@@ -61,146 +60,285 @@ u_${EXT}_friendly_done:
   WriteRegStr SHELL_CONTEXT "Software\UniView\Capabilities" "ApplicationName" "UniView"
   WriteRegStr SHELL_CONTEXT "Software\UniView\Capabilities" "ApplicationDescription" "View documents and other files with UniView."
 
-  ; Older builds registered one UniView.Document class for every format.
+  ; Older builds registered one UniView.Document class for every format and left its value in
+  ; each extension's OpenWithProgids. Clean both hives regardless of install mode.
   DeleteRegKey HKCU "Software\Classes\UniView.Document"
   DeleteRegKey HKLM "Software\Classes\UniView.Document"
   ; .pdf (pdf)
+  DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pdf\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt pdf pdf "PDF document"
   ; .docx (word)
+  DeleteRegValue HKCU "Software\Classes\.docx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.docx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt docx word "Microsoft Word document"
   ; .docm (word)
+  DeleteRegValue HKCU "Software\Classes\.docm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.docm\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt docm word "Microsoft Word macro-enabled document"
   ; .dotx (word)
+  DeleteRegValue HKCU "Software\Classes\.dotx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.dotx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt dotx word "Microsoft Word template"
   ; .xlsx (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt xlsx sheet "Microsoft Excel worksheet"
   ; .xlsm (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsm\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt xlsm sheet "Microsoft Excel macro-enabled worksheet"
   ; .xlsb (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsb\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsb\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt xlsb sheet "Microsoft Excel binary worksheet"
   ; .xls (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xls\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xls\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt xls sheet "Microsoft Excel 97-2003 worksheet"
   ; .ods (sheet)
+  DeleteRegValue HKCU "Software\Classes\.ods\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ods\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ods sheet "OpenDocument spreadsheet"
   ; .csv (sheet)
+  DeleteRegValue HKCU "Software\Classes\.csv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.csv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt csv sheet "CSV file"
   ; .tsv (sheet)
+  DeleteRegValue HKCU "Software\Classes\.tsv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tsv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt tsv sheet "TSV file"
   ; .pptx (slides)
+  DeleteRegValue HKCU "Software\Classes\.pptx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pptx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt pptx slides "Microsoft PowerPoint presentation"
   ; .pptm (slides)
+  DeleteRegValue HKCU "Software\Classes\.pptm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pptm\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt pptm slides "Microsoft PowerPoint macro-enabled presentation"
   ; .ppsx (slides)
+  DeleteRegValue HKCU "Software\Classes\.ppsx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ppsx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ppsx slides "Microsoft PowerPoint slide show"
   ; .potx (slides)
+  DeleteRegValue HKCU "Software\Classes\.potx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.potx\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt potx slides "Microsoft PowerPoint template"
   ; .epub (ebook)
+  DeleteRegValue HKCU "Software\Classes\.epub\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.epub\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt epub ebook "EPUB book"
   ; .md (markdown)
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.md\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt md markdown "Markdown document"
   ; .markdown (markdown)
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.markdown\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt markdown markdown "Markdown document"
   ; .png (image)
+  DeleteRegValue HKCU "Software\Classes\.png\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.png\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt png image "PNG image"
   ; .jpg (image)
+  DeleteRegValue HKCU "Software\Classes\.jpg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.jpg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt jpg image "JPEG image"
   ; .jpeg (image)
+  DeleteRegValue HKCU "Software\Classes\.jpeg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.jpeg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt jpeg image "JPEG image"
   ; .gif (image)
+  DeleteRegValue HKCU "Software\Classes\.gif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.gif\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt gif image "GIF image"
   ; .webp (image)
+  DeleteRegValue HKCU "Software\Classes\.webp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.webp\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt webp image "WebP image"
   ; .bmp (image)
+  DeleteRegValue HKCU "Software\Classes\.bmp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.bmp\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt bmp image "Bitmap image"
   ; .svg (image)
+  DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.svg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt svg image "SVG image"
   ; .tif (image)
+  DeleteRegValue HKCU "Software\Classes\.tif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tif\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt tif image "TIFF image"
   ; .tiff (image)
+  DeleteRegValue HKCU "Software\Classes\.tiff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tiff\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt tiff image "TIFF image"
   ; .avif (image)
+  DeleteRegValue HKCU "Software\Classes\.avif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.avif\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt avif image "AVIF image"
   ; .ico (image)
+  DeleteRegValue HKCU "Software\Classes\.ico\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ico\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ico image "Icon"
   ; .mp4 (video)
+  DeleteRegValue HKCU "Software\Classes\.mp4\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mp4\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mp4 video "MP4 video"
   ; .m4v (video)
+  DeleteRegValue HKCU "Software\Classes\.m4v\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m4v\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt m4v video "M4V video"
   ; .mov (video)
+  DeleteRegValue HKCU "Software\Classes\.mov\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mov\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mov video "QuickTime video"
   ; .webm (video)
+  DeleteRegValue HKCU "Software\Classes\.webm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.webm\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt webm video "WebM video"
   ; .mkv (video)
+  DeleteRegValue HKCU "Software\Classes\.mkv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mkv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mkv video "Matroska video"
   ; .ogv (video)
+  DeleteRegValue HKCU "Software\Classes\.ogv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ogv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ogv video "Ogg video"
   ; .mpeg (video)
+  DeleteRegValue HKCU "Software\Classes\.mpeg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mpeg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mpeg video "MPEG video"
   ; .mpg (video)
+  DeleteRegValue HKCU "Software\Classes\.mpg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mpg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mpg video "MPEG video"
   ; .avi (video)
+  DeleteRegValue HKCU "Software\Classes\.avi\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.avi\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt avi video "AVI video"
   ; .wmv (video)
+  DeleteRegValue HKCU "Software\Classes\.wmv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wmv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt wmv video "Windows Media video"
   ; .flv (video)
+  DeleteRegValue HKCU "Software\Classes\.flv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.flv\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt flv video "Flash video"
   ; .3gp (video)
+  DeleteRegValue HKCU "Software\Classes\.3gp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.3gp\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt 3gp video "3GPP video"
   ; .3g2 (video)
+  DeleteRegValue HKCU "Software\Classes\.3g2\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.3g2\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt 3g2 video "3GPP2 video"
   ; .m2ts (video)
+  DeleteRegValue HKCU "Software\Classes\.m2ts\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m2ts\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt m2ts video "Blu-ray video"
   ; .mts (video)
+  DeleteRegValue HKCU "Software\Classes\.mts\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mts\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mts video "AVCHD video"
   ; .mp3 (audio)
+  DeleteRegValue HKCU "Software\Classes\.mp3\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mp3\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt mp3 audio "MP3 audio"
   ; .m4a (audio)
+  DeleteRegValue HKCU "Software\Classes\.m4a\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m4a\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt m4a audio "M4A audio"
   ; .aac (audio)
+  DeleteRegValue HKCU "Software\Classes\.aac\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aac\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt aac audio "AAC audio"
   ; .wav (audio)
+  DeleteRegValue HKCU "Software\Classes\.wav\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wav\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt wav audio "WAV audio"
   ; .ogg (audio)
+  DeleteRegValue HKCU "Software\Classes\.ogg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ogg\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ogg audio "Ogg audio"
   ; .opus (audio)
+  DeleteRegValue HKCU "Software\Classes\.opus\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.opus\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt opus audio "Opus audio"
   ; .flac (audio)
+  DeleteRegValue HKCU "Software\Classes\.flac\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.flac\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt flac audio "FLAC audio"
   ; .wave (audio)
+  DeleteRegValue HKCU "Software\Classes\.wave\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wave\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt wave audio "WAV audio"
   ; .oga (audio)
+  DeleteRegValue HKCU "Software\Classes\.oga\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.oga\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt oga audio "Ogg audio"
   ; .weba (audio)
+  DeleteRegValue HKCU "Software\Classes\.weba\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.weba\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt weba audio "WebM audio"
   ; .wma (audio)
+  DeleteRegValue HKCU "Software\Classes\.wma\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wma\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt wma audio "Windows Media audio"
   ; .aiff (audio)
+  DeleteRegValue HKCU "Software\Classes\.aiff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aiff\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt aiff audio "AIFF audio"
   ; .aif (audio)
+  DeleteRegValue HKCU "Software\Classes\.aif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aif\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt aif audio "AIFF audio"
   ; .amr (audio)
+  DeleteRegValue HKCU "Software\Classes\.amr\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.amr\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt amr audio "AMR audio"
   ; .zip (archive)
+  DeleteRegValue HKCU "Software\Classes\.zip\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.zip\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt zip archive "ZIP archive"
   ; .cbz (archive)
+  DeleteRegValue HKCU "Software\Classes\.cbz\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.cbz\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt cbz archive "Comic book archive"
   ; .json (json)
+  DeleteRegValue HKCU "Software\Classes\.json\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.json\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt json json "JSON file"
   ; .txt (text)
+  DeleteRegValue HKCU "Software\Classes\.txt\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.txt\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt txt text "Text document"
   ; .log (text)
+  DeleteRegValue HKCU "Software\Classes\.log\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.log\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt log text "Log file"
   ; .ttf (font)
+  DeleteRegValue HKCU "Software\Classes\.ttf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ttf\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ttf font "TrueType font"
   ; .otf (font)
+  DeleteRegValue HKCU "Software\Classes\.otf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.otf\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt otf font "OpenType font"
   ; .woff (font)
+  DeleteRegValue HKCU "Software\Classes\.woff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.woff\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt woff font "Web font"
   ; .woff2 (font)
+  DeleteRegValue HKCU "Software\Classes\.woff2\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.woff2\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt woff2 font "Web font"
   ; .doc (word)
+  DeleteRegValue HKCU "Software\Classes\.doc\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.doc\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt doc word "Microsoft Word 97-2003 document"
   ; .ppt (slides)
+  DeleteRegValue HKCU "Software\Classes\.ppt\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ppt\OpenWithProgids" "UniView.Document"
   !insertmacro UniViewRegisterExt ppt slides "Microsoft PowerPoint 97-2003 presentation"
 
   System::Call "shell32::SHChangeNotify(i, i, p, p) (0x08000000, 0, 0, 0)"
@@ -209,285 +347,423 @@ u_${EXT}_friendly_done:
 !macro customUnInstall
 
   ; .pdf (pdf)
+  DeleteRegValue HKCU "Software\Classes\.pdf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pdf\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.pdf\OpenWithProgids" "UniView.pdf"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.pdf"
 
   ; .docx (word)
+  DeleteRegValue HKCU "Software\Classes\.docx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.docx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.docx\OpenWithProgids" "UniView.docx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.docx"
 
   ; .docm (word)
+  DeleteRegValue HKCU "Software\Classes\.docm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.docm\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.docm\OpenWithProgids" "UniView.docm"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.docm"
 
   ; .dotx (word)
+  DeleteRegValue HKCU "Software\Classes\.dotx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.dotx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.dotx\OpenWithProgids" "UniView.dotx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.dotx"
 
   ; .xlsx (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.xlsx\OpenWithProgids" "UniView.xlsx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.xlsx"
 
   ; .xlsm (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsm\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.xlsm\OpenWithProgids" "UniView.xlsm"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.xlsm"
 
   ; .xlsb (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xlsb\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xlsb\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.xlsb\OpenWithProgids" "UniView.xlsb"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.xlsb"
 
   ; .xls (sheet)
+  DeleteRegValue HKCU "Software\Classes\.xls\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.xls\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.xls\OpenWithProgids" "UniView.xls"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.xls"
 
   ; .ods (sheet)
+  DeleteRegValue HKCU "Software\Classes\.ods\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ods\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ods\OpenWithProgids" "UniView.ods"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ods"
 
   ; .csv (sheet)
+  DeleteRegValue HKCU "Software\Classes\.csv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.csv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.csv\OpenWithProgids" "UniView.csv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.csv"
 
   ; .tsv (sheet)
+  DeleteRegValue HKCU "Software\Classes\.tsv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tsv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.tsv\OpenWithProgids" "UniView.tsv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.tsv"
 
   ; .pptx (slides)
+  DeleteRegValue HKCU "Software\Classes\.pptx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pptx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.pptx\OpenWithProgids" "UniView.pptx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.pptx"
 
   ; .pptm (slides)
+  DeleteRegValue HKCU "Software\Classes\.pptm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.pptm\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.pptm\OpenWithProgids" "UniView.pptm"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.pptm"
 
   ; .ppsx (slides)
+  DeleteRegValue HKCU "Software\Classes\.ppsx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ppsx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ppsx\OpenWithProgids" "UniView.ppsx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ppsx"
 
   ; .potx (slides)
+  DeleteRegValue HKCU "Software\Classes\.potx\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.potx\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.potx\OpenWithProgids" "UniView.potx"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.potx"
 
   ; .epub (ebook)
+  DeleteRegValue HKCU "Software\Classes\.epub\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.epub\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.epub\OpenWithProgids" "UniView.epub"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.epub"
 
   ; .md (markdown)
+  DeleteRegValue HKCU "Software\Classes\.md\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.md\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.md\OpenWithProgids" "UniView.md"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.md"
 
   ; .markdown (markdown)
+  DeleteRegValue HKCU "Software\Classes\.markdown\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.markdown\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.markdown\OpenWithProgids" "UniView.markdown"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.markdown"
 
   ; .png (image)
+  DeleteRegValue HKCU "Software\Classes\.png\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.png\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.png\OpenWithProgids" "UniView.png"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.png"
 
   ; .jpg (image)
+  DeleteRegValue HKCU "Software\Classes\.jpg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.jpg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.jpg\OpenWithProgids" "UniView.jpg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.jpg"
 
   ; .jpeg (image)
+  DeleteRegValue HKCU "Software\Classes\.jpeg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.jpeg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.jpeg\OpenWithProgids" "UniView.jpeg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.jpeg"
 
   ; .gif (image)
+  DeleteRegValue HKCU "Software\Classes\.gif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.gif\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.gif\OpenWithProgids" "UniView.gif"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.gif"
 
   ; .webp (image)
+  DeleteRegValue HKCU "Software\Classes\.webp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.webp\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.webp\OpenWithProgids" "UniView.webp"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.webp"
 
   ; .bmp (image)
+  DeleteRegValue HKCU "Software\Classes\.bmp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.bmp\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.bmp\OpenWithProgids" "UniView.bmp"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.bmp"
 
   ; .svg (image)
+  DeleteRegValue HKCU "Software\Classes\.svg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.svg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.svg\OpenWithProgids" "UniView.svg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.svg"
 
   ; .tif (image)
+  DeleteRegValue HKCU "Software\Classes\.tif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tif\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.tif\OpenWithProgids" "UniView.tif"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.tif"
 
   ; .tiff (image)
+  DeleteRegValue HKCU "Software\Classes\.tiff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.tiff\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.tiff\OpenWithProgids" "UniView.tiff"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.tiff"
 
   ; .avif (image)
+  DeleteRegValue HKCU "Software\Classes\.avif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.avif\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.avif\OpenWithProgids" "UniView.avif"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.avif"
 
   ; .ico (image)
+  DeleteRegValue HKCU "Software\Classes\.ico\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ico\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ico\OpenWithProgids" "UniView.ico"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ico"
 
   ; .mp4 (video)
+  DeleteRegValue HKCU "Software\Classes\.mp4\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mp4\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mp4\OpenWithProgids" "UniView.mp4"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mp4"
 
   ; .m4v (video)
+  DeleteRegValue HKCU "Software\Classes\.m4v\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m4v\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.m4v\OpenWithProgids" "UniView.m4v"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.m4v"
 
   ; .mov (video)
+  DeleteRegValue HKCU "Software\Classes\.mov\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mov\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mov\OpenWithProgids" "UniView.mov"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mov"
 
   ; .webm (video)
+  DeleteRegValue HKCU "Software\Classes\.webm\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.webm\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.webm\OpenWithProgids" "UniView.webm"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.webm"
 
   ; .mkv (video)
+  DeleteRegValue HKCU "Software\Classes\.mkv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mkv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mkv\OpenWithProgids" "UniView.mkv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mkv"
 
   ; .ogv (video)
+  DeleteRegValue HKCU "Software\Classes\.ogv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ogv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ogv\OpenWithProgids" "UniView.ogv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ogv"
 
   ; .mpeg (video)
+  DeleteRegValue HKCU "Software\Classes\.mpeg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mpeg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mpeg\OpenWithProgids" "UniView.mpeg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mpeg"
 
   ; .mpg (video)
+  DeleteRegValue HKCU "Software\Classes\.mpg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mpg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mpg\OpenWithProgids" "UniView.mpg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mpg"
 
   ; .avi (video)
+  DeleteRegValue HKCU "Software\Classes\.avi\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.avi\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.avi\OpenWithProgids" "UniView.avi"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.avi"
 
   ; .wmv (video)
+  DeleteRegValue HKCU "Software\Classes\.wmv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wmv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.wmv\OpenWithProgids" "UniView.wmv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wmv"
 
   ; .flv (video)
+  DeleteRegValue HKCU "Software\Classes\.flv\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.flv\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.flv\OpenWithProgids" "UniView.flv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.flv"
 
   ; .3gp (video)
+  DeleteRegValue HKCU "Software\Classes\.3gp\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.3gp\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.3gp\OpenWithProgids" "UniView.3gp"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.3gp"
 
   ; .3g2 (video)
+  DeleteRegValue HKCU "Software\Classes\.3g2\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.3g2\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.3g2\OpenWithProgids" "UniView.3g2"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.3g2"
 
   ; .m2ts (video)
+  DeleteRegValue HKCU "Software\Classes\.m2ts\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m2ts\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.m2ts\OpenWithProgids" "UniView.m2ts"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.m2ts"
 
   ; .mts (video)
+  DeleteRegValue HKCU "Software\Classes\.mts\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mts\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mts\OpenWithProgids" "UniView.mts"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mts"
 
   ; .mp3 (audio)
+  DeleteRegValue HKCU "Software\Classes\.mp3\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.mp3\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mp3\OpenWithProgids" "UniView.mp3"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mp3"
 
   ; .m4a (audio)
+  DeleteRegValue HKCU "Software\Classes\.m4a\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.m4a\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.m4a\OpenWithProgids" "UniView.m4a"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.m4a"
 
   ; .aac (audio)
+  DeleteRegValue HKCU "Software\Classes\.aac\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aac\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.aac\OpenWithProgids" "UniView.aac"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aac"
 
   ; .wav (audio)
+  DeleteRegValue HKCU "Software\Classes\.wav\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wav\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.wav\OpenWithProgids" "UniView.wav"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wav"
 
   ; .ogg (audio)
+  DeleteRegValue HKCU "Software\Classes\.ogg\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ogg\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ogg\OpenWithProgids" "UniView.ogg"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ogg"
 
   ; .opus (audio)
+  DeleteRegValue HKCU "Software\Classes\.opus\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.opus\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.opus\OpenWithProgids" "UniView.opus"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.opus"
 
   ; .flac (audio)
+  DeleteRegValue HKCU "Software\Classes\.flac\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.flac\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.flac\OpenWithProgids" "UniView.flac"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.flac"
 
   ; .wave (audio)
+  DeleteRegValue HKCU "Software\Classes\.wave\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wave\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.wave\OpenWithProgids" "UniView.wave"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wave"
 
   ; .oga (audio)
+  DeleteRegValue HKCU "Software\Classes\.oga\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.oga\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.oga\OpenWithProgids" "UniView.oga"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.oga"
 
   ; .weba (audio)
+  DeleteRegValue HKCU "Software\Classes\.weba\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.weba\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.weba\OpenWithProgids" "UniView.weba"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.weba"
 
   ; .wma (audio)
+  DeleteRegValue HKCU "Software\Classes\.wma\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.wma\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.wma\OpenWithProgids" "UniView.wma"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wma"
 
   ; .aiff (audio)
+  DeleteRegValue HKCU "Software\Classes\.aiff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aiff\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.aiff\OpenWithProgids" "UniView.aiff"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aiff"
 
   ; .aif (audio)
+  DeleteRegValue HKCU "Software\Classes\.aif\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.aif\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.aif\OpenWithProgids" "UniView.aif"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aif"
 
   ; .amr (audio)
+  DeleteRegValue HKCU "Software\Classes\.amr\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.amr\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.amr\OpenWithProgids" "UniView.amr"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.amr"
 
   ; .zip (archive)
+  DeleteRegValue HKCU "Software\Classes\.zip\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.zip\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.zip\OpenWithProgids" "UniView.zip"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.zip"
 
   ; .cbz (archive)
+  DeleteRegValue HKCU "Software\Classes\.cbz\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.cbz\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.cbz\OpenWithProgids" "UniView.cbz"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.cbz"
 
   ; .json (json)
+  DeleteRegValue HKCU "Software\Classes\.json\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.json\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.json\OpenWithProgids" "UniView.json"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.json"
 
   ; .txt (text)
+  DeleteRegValue HKCU "Software\Classes\.txt\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.txt\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.txt\OpenWithProgids" "UniView.txt"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.txt"
 
   ; .log (text)
+  DeleteRegValue HKCU "Software\Classes\.log\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.log\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.log\OpenWithProgids" "UniView.log"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.log"
 
   ; .ttf (font)
+  DeleteRegValue HKCU "Software\Classes\.ttf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ttf\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ttf\OpenWithProgids" "UniView.ttf"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ttf"
 
   ; .otf (font)
+  DeleteRegValue HKCU "Software\Classes\.otf\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.otf\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.otf\OpenWithProgids" "UniView.otf"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.otf"
 
   ; .woff (font)
+  DeleteRegValue HKCU "Software\Classes\.woff\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.woff\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.woff\OpenWithProgids" "UniView.woff"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.woff"
 
   ; .woff2 (font)
+  DeleteRegValue HKCU "Software\Classes\.woff2\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.woff2\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.woff2\OpenWithProgids" "UniView.woff2"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.woff2"
 
   ; .doc (word)
+  DeleteRegValue HKCU "Software\Classes\.doc\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.doc\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.doc\OpenWithProgids" "UniView.doc"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.doc"
 
   ; .ppt (slides)
+  DeleteRegValue HKCU "Software\Classes\.ppt\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\Classes\.ppt\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ppt\OpenWithProgids" "UniView.ppt"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ppt"
 
   DeleteRegValue SHELL_CONTEXT "Software\RegisteredApplications" "UniView"
   DeleteRegKey SHELL_CONTEXT "Software\UniView\Capabilities"
   DeleteRegKey SHELL_CONTEXT "Software\UniView\PrevHandlers"
-  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.Document"
+  DeleteRegKey HKCU "Software\Classes\UniView.Document"
   DeleteRegKey HKLM "Software\Classes\UniView.Document"
   System::Call "shell32::SHChangeNotify(i, i, p, p) (0x08000000, 0, 0, 0)"
 !macroend

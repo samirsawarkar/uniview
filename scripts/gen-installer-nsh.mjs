@@ -138,7 +138,6 @@ u_\${EXT}_friendly_done:
   WriteRegStr SHELL_CONTEXT "Software\\Classes\\UniView.\${EXT}\\shell\\open\\command" "" '"$appExe" "%1"'
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities\\FileAssociations" ".\${EXT}" "UniView.\${EXT}"
   WriteRegNone SHELL_CONTEXT "Software\\Classes\\.\${EXT}\\OpenWithProgids" "UniView.\${EXT}"
-  DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.\${EXT}\\OpenWithProgids" "UniView.Document"
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.\${EXT}" "ProgId" "$0"
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\PrevHandlers\\.\${EXT}" "Icon" "$2"
 !macroend
@@ -147,6 +146,8 @@ u_\${EXT}_friendly_done:
 function uninstallBlock({ ext, family }) {
   return `
   ; .${ext} (${family})
+  DeleteRegValue HKCU "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"
+  DeleteRegValue HKLM "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"
   DeleteRegValue SHELL_CONTEXT "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.${ext}"
   DeleteRegKey SHELL_CONTEXT "Software\\Classes\\UniView.${ext}"`;
 }
@@ -154,7 +155,10 @@ function uninstallBlock({ ext, family }) {
 export function generateInstallerNsh() {
   const install = FILE_TYPES.map(
     ({ ext, family, typeName }) =>
-      `  ; .${ext} (${family})\n  !insertmacro UniViewRegisterExt ${ext} ${family} "${typeName}"`
+      `  ; .${ext} (${family})\n` +
+      `  DeleteRegValue HKCU "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"\n` +
+      `  DeleteRegValue HKLM "Software\\Classes\\.${ext}\\OpenWithProgids" "UniView.Document"\n` +
+      `  !insertmacro UniViewRegisterExt ${ext} ${family} "${typeName}"`
   ).join("\n");
   const uninstall = FILE_TYPES.map(uninstallBlock).join("\n");
 
@@ -167,7 +171,8 @@ ${REGISTER_MACRO}
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities" "ApplicationName" "UniView"
   WriteRegStr SHELL_CONTEXT "Software\\UniView\\Capabilities" "ApplicationDescription" "View documents and other files with UniView."
 
-  ; Older builds registered one UniView.Document class for every format.
+  ; Older builds registered one UniView.Document class for every format and left its value in
+  ; each extension's OpenWithProgids. Clean both hives regardless of install mode.
   DeleteRegKey HKCU "Software\\Classes\\UniView.Document"
   DeleteRegKey HKLM "Software\\Classes\\UniView.Document"
 ${install}
@@ -181,7 +186,7 @@ ${uninstall}
   DeleteRegValue SHELL_CONTEXT "Software\\RegisteredApplications" "UniView"
   DeleteRegKey SHELL_CONTEXT "Software\\UniView\\Capabilities"
   DeleteRegKey SHELL_CONTEXT "Software\\UniView\\PrevHandlers"
-  DeleteRegKey SHELL_CONTEXT "Software\\Classes\\UniView.Document"
+  DeleteRegKey HKCU "Software\\Classes\\UniView.Document"
   DeleteRegKey HKLM "Software\\Classes\\UniView.Document"
   ${SHCHANGE}
 !macroend
