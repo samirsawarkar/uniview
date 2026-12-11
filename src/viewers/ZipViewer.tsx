@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { formatBytes, TooLargeError } from "../core/errors";
 import {
+  buildZipFolderTree,
+  clipName,
+  folderChain,
+  folderOfName,
   formatZipDate,
   MAX_PACKAGE_BYTES,
   readZipEntries,
@@ -95,16 +99,6 @@ function parentOf(path: string): string {
   return parts.join("/");
 }
 
-function prefixes(path: string): string[] {
-  const out: string[] = [];
-  let p = "";
-  for (const part of segmentsOf(path)) {
-    p = p ? `${p}/${part}` : part;
-    out.push(p);
-  }
-  return out;
-}
-
 function stateKeyFor(source: ViewerProps["source"]): string {
   return `uniview.zipstate.v1:${source.path ?? source.name}`;
 }
@@ -128,7 +122,7 @@ function loadState(key: string): SavedState {
 function fileRow(entry: ZipEntry, fullPath: boolean): Row {
   return {
     key: `f:${entry.name}`,
-    name: fullPath ? entry.name : leafOf(entry.name),
+    name: clipName(fullPath ? entry.name : leafOf(entry.name)),
     path: entry.name,
     isDir: false,
     entry,
@@ -140,7 +134,7 @@ function fileRow(entry: ZipEntry, fullPath: boolean): Row {
 }
 
 function dirRow(path: string): Row {
-  return { key: `d:${path}`, name: leafOf(path), path, isDir: true, size: 0, packed: 0, modified: 0, crc: 0 };
+  return { key: `d:${path}`, name: clipName(leafOf(path)), path, isDir: true, size: 0, packed: 0, modified: 0, crc: 0 };
 }
 
 function compareRows(a: Row, b: Row, sort: Sort): number {
@@ -241,7 +235,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [focused, setFocused] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(prefixes(saved.dir ?? "")));
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(folderChain(saved.dir ?? "")));
   const [showInfo, setShowInfo] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState(FALLBACK_HEIGHT);
@@ -267,48 +261,12 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
   }, [data, active]);
 
   const entries = data?.listing.entries;
-  const fileCount = useMemo(() => entries?.filter((e) => !e.isDirectory).length ?? 0, [entries]);
-
-  /** Every folder in the archive, including implicit ones such as "docs" in "docs/a.txt". */
-  const folders = useMemo(() => {
-    const set = new Set<string>();
-    for (const entry of entries ?? []) {
-      const parts = segmentsOf(entry.name);
-      if (!entry.isDirectory) parts.pop();
-      let p = "";
-      for (const part of parts) {
-        p = p ? `${p}/${part}` : part;
-        set.add(p);
-      }
-    }
-    return set;
-  }, [entries]);
+  /** Folders, child lists and rolled-up counts, built in one pass so a hostile name stays cheap. */
+  const tree = useMemo(() => buildZipFolderTree(entries ?? []), [entries]);
+  const { folders, children: childFolders, counts, files: fileCount } = tree;
 
   // A remembered folder can belong to a file that has since changed: fall back to the root.
   const currentDir = dir && data && !folders.has(dir) ? "" : dir;
-
-  const childFolders = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const folder of folders) {
-      const parent = parentOf(folder);
-      const list = map.get(parent);
-      if (list) list.push(folder);
-      else map.set(parent, [folder]);
-    }
-    for (const list of map.values()) list.sort((a, b) => leafOf(a).localeCompare(leafOf(b), undefined, { numeric: true, sensitivity: "base" }));
-    return map;
-  }, [folders]);
-
-  /** Files at or under each folder, for the tree's counts. */
-  const counts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const entry of entries ?? []) {
-      if (entry.isDirectory) continue;
-      for (const p of prefixes(parentOf(entry.name))) map.set(p, (map.get(p) ?? 0) + 1);
-    }
-    map.set("", fileCount);
-    return map;
-  }, [entries, fileCount]);
 
   const totals = useMemo(() => {
     let size = 0;
@@ -333,7 +291,10 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
     } else {
       for (const folder of childFolders.get(currentDir) ?? []) out.push(dirRow(folder));
       for (const entry of entries) {
-        if (!entry.isDirectory && parentOf(entry.name) === currentDir) out.push(fileRow(entry, false));
+        if (entry.isDirectory) continue;
+        // Files deeper than the tree's depth cap are listed flat in the last shown folder.
+        const placed = folderOfName(entry.name);
+        if (placed.folder === currentDir) out.push(fileRow(entry, placed.flattened));
       }
     }
     out.sort((a, b) => compareRows(a, b, sort));
@@ -359,7 +320,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
     setScrollTop(0);
     setExpanded((prev) => {
       const grown = new Set(prev);
-      for (const p of prefixes(next)) grown.add(p);
+      for (const p of folderChain(next)) grown.add(p);
       return grown;
     });
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
@@ -621,8 +582,8 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
             ) : (
               <span className="uv-zip-chev" aria-hidden />
             )}
-            <button type="button" className="uv-zip-tree-label" onClick={() => go(path)}>
-              <span className="uv-zip-tree-name">{leafOf(path)}</span>
+            <button type="button" className="uv-zip-tree-label" onClick={() => go(path)} title={clipName(path)}>
+              <span className="uv-zip-tree-name">{clipName(leafOf(path))}</span>
               <span className="uv-zip-tree-count">{counts.get(path) ?? 0}</span>
             </button>
           </div>
@@ -684,8 +645,8 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
             style={{ paddingLeft: 4 }}
           >
             <span className="uv-zip-chev" aria-hidden />
-            <button type="button" className="uv-zip-tree-label" onClick={() => go("")}>
-              <span className="uv-zip-tree-name">{source.name}</span>
+            <button type="button" className="uv-zip-tree-label" onClick={() => go("")} title={source.name}>
+              <span className="uv-zip-tree-name">{clipName(source.name)}</span>
               <span className="uv-zip-tree-count">{fileCount}</span>
             </button>
           </div>
@@ -706,7 +667,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
                   aria-current={i === crumbSegments.length - 1 ? "page" : undefined}
                   onClick={() => go(crumbSegments.slice(0, i + 1).join("/"))}
                 >
-                  {segment}
+                  {clipName(segment)}
                 </button>
               </span>
             ))}
@@ -783,7 +744,7 @@ export default function ZipViewer({ source, onReady, onOpen, active }: ViewerPro
                   >
                     <div role="gridcell" className="uv-zip-cell uv-zip-name">
                       <EntryIcon kind={iconKind(row.name, row.isDir)} />
-                      <span className="uv-zip-label" title={row.path}>
+                      <span className="uv-zip-label" title={clipName(row.path)}>
                         {row.name}
                       </span>
                     </div>

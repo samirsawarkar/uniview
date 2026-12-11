@@ -26,6 +26,107 @@ const MAX_CD_BYTES = 64 * 1024 * 1024;
 /** Most central-directory entries UniView lists; a hostile archive cannot make the table parse millions. */
 export const MAX_ZIP_ENTRIES = 200_000;
 
+/**
+ * Most folder levels the archive tree shows. A name with more segments is listed flat in the last
+ * shown level instead, so thousands of "a/" segments cannot cost thousands of prefixes.
+ */
+export const MAX_TREE_DEPTH = 64;
+/** Longest entry name the archive table renders; the raw name is kept for extraction. */
+export const MAX_SHOWN_NAME = 4096;
+
+/** Clip a name for display, keeping the raw name for extraction. */
+export function clipName(name: string): string {
+  return name.length > MAX_SHOWN_NAME ? `${name.slice(0, MAX_SHOWN_NAME)}\u2026` : name;
+}
+
+/**
+ * Split a name into at most `max` segments. `split` with a limit stops at the last piece, so a
+ * 60 KB hostile name costs its first `max` segments instead of every prefix of the whole name.
+ * `deeper` says the name had segments past the cap.
+ */
+function cappedSegments(name: string, max: number): { parts: string[]; deeper: boolean } {
+  const parts = name.split("/", max + 1);
+  const deeper = parts.length > max;
+  if (deeper) parts.pop();
+  return { parts: parts.filter(Boolean), deeper };
+}
+
+/** Folder paths from the archive root down to `path`, stopping at MAX_TREE_DEPTH levels. */
+export function folderChain(path: string): string[] {
+  const out: string[] = [];
+  let p = "";
+  for (const part of cappedSegments(path, MAX_TREE_DEPTH).parts) {
+    p = p ? `${p}/${part}` : part;
+    out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The folder a file name is listed in once MAX_TREE_DEPTH applies. `flattened` names sit deeper
+ * than the tree, so the table shows the whole name instead of a leaf.
+ */
+export function folderOfName(name: string): { folder: string; flattened: boolean } {
+  const { parts, deeper } = cappedSegments(name, MAX_TREE_DEPTH + 1);
+  const depth = parts.length - 1;
+  const shown = Math.max(0, Math.min(depth, MAX_TREE_DEPTH));
+  return { folder: parts.slice(0, shown).join("/"), flattened: deeper || depth > MAX_TREE_DEPTH };
+}
+
+/** Everything the archive's folder tree needs, built in one pass over the entries. */
+export interface ZipFolderTree {
+  /** Shown folders by path from the archive root. */
+  folders: Set<string>;
+  /** Direct child folders per parent path ("" is the archive root), sorted by leaf name. */
+  children: Map<string, string[]>;
+  /** Files at or under each shown folder; a deeper folder is folded into the last shown level. */
+  counts: Map<string, number>;
+  /** Files in the archive. */
+  files: number;
+}
+
+/**
+ * Build the folder tree, its child lists and its rolled-up file counts in a single linear pass.
+ * Each name is split once and walked once, so cost is bounded by the entries, not by the square of
+ * a hostile name's length.
+ */
+export function buildZipFolderTree(entries: readonly ZipEntry[]): ZipFolderTree {
+  const folders = new Set<string>();
+  const children = new Map<string, string[]>();
+  const counts = new Map<string, number>();
+  const chain: string[] = [];
+  let files = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory) files++;
+    const { parts } = cappedSegments(entry.name, MAX_TREE_DEPTH + 1);
+    const levels = Math.min(entry.isDirectory ? parts.length : parts.length - 1, MAX_TREE_DEPTH);
+    chain.length = 0;
+    let path = "";
+    for (let i = 0; i < levels; i++) {
+      path = path ? `${path}/${parts[i]}` : parts[i]!;
+      const parent = i ? chain[i - 1]! : "";
+      if (!folders.has(path)) {
+        folders.add(path);
+        const list = children.get(parent);
+        if (list) list.push(path);
+        else children.set(parent, [path]);
+      }
+      chain.push(path);
+    }
+    if (entry.isDirectory) continue;
+    for (const folder of chain) counts.set(folder, (counts.get(folder) ?? 0) + 1);
+  }
+  for (const list of children.values()) {
+    list.sort((a, b) => leafName(a).localeCompare(leafName(b), undefined, { numeric: true, sensitivity: "base" }));
+  }
+  return { folders, children, counts, files };
+}
+
+/** Last segment of a path. */
+function leafName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
 function asBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
   return data instanceof Uint8Array ? data : new Uint8Array(data);
 }
