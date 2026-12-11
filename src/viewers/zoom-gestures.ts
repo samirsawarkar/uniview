@@ -40,6 +40,8 @@ export interface ZoomGesturesOptions {
   fit?: number;
   enabled?: boolean;
   skipDoubleClick?: boolean;
+  /** Zoom on a plain wheel too (image stages), not only on Ctrl/Meta + wheel. */
+  plainWheel?: boolean;
   onResetToFit?: () => void;
   onPreview?: (preview: ZoomPreview | null) => void;
   additionalTarget?: HTMLElement | Document | null;
@@ -126,7 +128,7 @@ export function useZoomGestures(
 
     const onWheel = (e: WheelEvent) => {
       if (optionsRef.current.enabled === false) return;
-      if (!e.ctrlKey && !e.metaKey) return;
+      if (!e.ctrlKey && !e.metaKey && !optionsRef.current.plainWheel) return;
       e.preventDefault();
       const { zoom, setZoom, min, max, onPreview } = optionsRef.current;
       const factor = wheelZoomFactor(e.deltaY);

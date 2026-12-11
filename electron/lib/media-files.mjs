@@ -16,9 +16,16 @@ export const AUDIO_EXTS = Object.freeze([
 
 export const SUBTITLE_EXTS = Object.freeze(["srt", "vtt", "ass", "ssa"]);
 
+// TIFF (own viewer) and HEIC (no decoder) stay out: this image viewer cannot show them.
+// Everything else detect.ts routes to the image viewer belongs here, or the playlist skips it.
+export const IMAGE_EXTS = Object.freeze([
+  "jpg", "jpeg", "jfif", "pjpeg", "png", "apng", "gif", "webp", "avif", "bmp", "ico", "svg",
+]);
+
 const VIDEO_SET = new Set(VIDEO_EXTS);
 const AUDIO_SET = new Set(AUDIO_EXTS);
 const SUBTITLE_SET = new Set(SUBTITLE_EXTS);
+const IMAGE_SET = new Set(IMAGE_EXTS);
 
 const MAX_SIBLINGS = 2000;
 const SORT = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -86,6 +93,7 @@ function extOf(filePath, path) {
 function familyOf(ext) {
   if (VIDEO_SET.has(ext)) return VIDEO_SET;
   if (AUDIO_SET.has(ext)) return AUDIO_SET;
+  if (IMAGE_SET.has(ext)) return IMAGE_SET;
   return null;
 }
 

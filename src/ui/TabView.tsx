@@ -1,8 +1,9 @@
-import { Component, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { DETECT_HEAD_BYTES, classifyZipEntries, detect, extOf } from "../core/detect";
 import { describeError, isAbort, ViewerError } from "../core/errors";
 import type { Detection, FileSource, FormatKind } from "../core/types";
 import { readZipEntryNamesFromSource } from "../core/zip";
+import { getBridge } from "../shells";
 import { HexViewer, TextViewer, VIEWERS } from "../viewers/registry";
 import { Loading } from "../viewers/common";
 
@@ -22,6 +23,21 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   const [override, setOverride] = useState<FormatKind | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [started] = useState(() => performance.now());
+  // Stable while this tab shows an image, so ImageViewer does not re-list the folder on every render.
+  const viewerKind = override ?? detection?.kind;
+  const getSiblings = useMemo(
+    () =>
+      viewerKind === "image"
+        ? async (s: FileSource) => {
+            if (s.remote) return [s];
+            const media = getBridge().media;
+            if (!media) return [s];
+            const list = await media.siblings(s).catch(() => []);
+            return list.length > 0 ? list : [s];
+          }
+        : undefined,
+    [viewerKind],
+  );
 
   useEffect(() => {
     const isAgent = Boolean(propDetection && (propDetection.kind === "viewspec" || propDetection.kind === "receipt"));
@@ -68,7 +84,7 @@ export function TabView({ source, detection: propDetection, onDetected, onReady,
   return (
     <ViewerBoundary key={`${source.id}:${kind}`} source={source} onFallback={setOverride} fallbackUsed={override}>
       <Suspense fallback={<Loading />}>
-        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} />
+        <Viewer source={source} detection={override ? { ...base, kind } : base} onOpen={onOpen} onReady={() => onReady(performance.now() - started)} active={active} onFallback={setOverride} {...(getSiblings ? { getSiblings } : {})} />
       </Suspense>
     </ViewerBoundary>
   );

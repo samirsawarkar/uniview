@@ -3,6 +3,7 @@ import * as UTIF from "utif2";
 import { CorruptFileError } from "../core/errors";
 import { Loading, readAllChecked, useLoad } from "./common";
 import { ZoomStage } from "./ImageViewer";
+import "./image/image.css";
 import type { ViewerProps } from "./types";
 
 /** Largest page UniView decodes: 64 megapixels is 256 MB of RGBA. */
@@ -13,6 +14,14 @@ interface Page {
   width: number;
   height: number;
   ifd: UTIF.IFD;
+}
+
+/** Detect BigTIFF header (II+\\0 or MM\\0+). */
+export function isBigTiff(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 4) return false;
+  const b = new Uint8Array(buf, 0, 4);
+  return (b[0] === 0x49 && b[1] === 0x49 && b[2] === 0x2b && b[3] === 0x00)
+    || (b[0] === 0x4d && b[1] === 0x4d && b[2] === 0x00 && b[3] === 0x2b);
 }
 
 /** Page dimensions from the TIFF tags, read before anything is decoded or allocated. */
@@ -47,15 +56,74 @@ export function decodeTiffPage(buf: ArrayBuffer, page: Page): Uint8Array {
   }
 }
 
-export default function TiffViewer({ source, onReady, active = true }: ViewerProps) {
+export default function TiffViewer({ source, onReady, active = true, onFallback }: ViewerProps) {
   const data = useLoad(async (signal) => {
     const buf = await readAllChecked(source, signal, 256 * 1024 * 1024);
-    return { buf, pages: tiffPages(buf) };
+    if (isBigTiff(buf)) return { bigTiff: true as const, buf, pages: [] as Page[] };
+    return { bigTiff: false as const, buf, pages: tiffPages(buf) };
   }, [source]);
   const [index, setIndex] = useState(0);
-  // Only the visible page is decoded; switching pages releases the previous one.
-  const rgba = useMemo(() => (data ? decodeTiffPage(data.buf, data.pages[Math.min(index, data.pages.length - 1)]!) : null), [data, index]);
-  if (!data || !rgba) return <Loading />;
+
+  const pageCount = data && !data.bigTiff ? data.pages.length : 0;
+  useEffect(() => {
+    if (!active || pageCount <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "PageDown" || e.key === "ArrowRight") {
+        e.preventDefault();
+        setIndex((i) => Math.min(pageCount - 1, i + 1));
+      } else if (e.key === "PageUp" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        setIndex((i) => Math.max(0, i - 1));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, pageCount]);
+
+  // Only the visible page is decoded, off the render path with a yield; switching pages releases the previous one.
+  const [decoded, setDecoded] = useState<{ rgba: Uint8Array | null; error: string | null } | null>(null);
+  useEffect(() => {
+    if (!data || data.bigTiff) {
+      setDecoded(null);
+      return;
+    }
+    let cancelled = false;
+    setDecoded(null);
+    const id = window.setTimeout(() => {
+      if (cancelled) return;
+      try {
+        const rgba = decodeTiffPage(data.buf, data.pages[Math.min(index, data.pages.length - 1)]!);
+        if (!cancelled) setDecoded({ rgba, error: null });
+      } catch (err) {
+        if (!cancelled) setDecoded({ rgba: null, error: (err as Error).message });
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(id);
+    };
+  }, [data, index]);
+
+  if (!data) return <Loading />;
+
+  if (data.bigTiff || decoded?.error) {
+    const msg = data.bigTiff ? "BigTIFF (>4 GB) is not supported by this decoder." : decoded!.error!;
+    if (onFallback) {
+      return (
+        <div className="image-unsupported-card">
+          <h3>{data.bigTiff ? "BigTIFF not supported" : "Could not decode TIFF"}</h3>
+          <p>{msg}</p>
+          <div className="image-unsupported-actions">
+            <button onClick={() => onFallback("binary")}>View as hex</button>
+          </div>
+        </div>
+      );
+    }
+    throw new CorruptFileError(msg);
+  }
+
+  if (!decoded?.rgba) return <Loading />;
   const page = data.pages[Math.min(index, data.pages.length - 1)]!;
   return (
     <div className="viewer column">
@@ -66,7 +134,13 @@ export default function TiffViewer({ source, onReady, active = true }: ViewerPro
           ))}
         </div>
       )}
-      <ZoomStage label="TIFF image" natural={{ w: page.width, h: page.height }} onReady={onReady} active={active} render={(style) => <TiffCanvas width={page.width} height={page.height} rgba={rgba} style={style} />} />
+      <ZoomStage
+        label={data.pages.length > 1 ? `TIFF · Page ${index + 1} of ${data.pages.length}` : "TIFF image"}
+        natural={{ w: page.width, h: page.height }}
+        onReady={onReady}
+        active={active}
+        render={(style) => <TiffCanvas width={page.width} height={page.height} rgba={decoded.rgba!} style={style} />}
+      />
     </div>
   );
 }
@@ -80,7 +154,9 @@ function TiffCanvas({ width, height, rgba, style }: { width: number; height: num
     c.height = height;
     const ctx = c.getContext("2d");
     if (!ctx) return;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+    // View the decoded RGBA buffer without copying.
+    const clamped = new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.byteLength);
+    ctx.putImageData(new ImageData(clamped, width, height), 0, 0);
   }, [width, height, rgba]);
   return <canvas ref={ref} style={style} />;
 }
