@@ -113,6 +113,23 @@ describe("fetch-ffmpeg archive verification", () => {
     expect(sha256(readFileSync(archivePath))).toBe(hash);
   });
 
+  it("discards a stale file left in the PID stage directory by an interrupted run", async () => {
+    const root = tempRoot();
+    const { bytes, hash } = testZip();
+    cacheArchive(root, bytes);
+    // Same stage path the script derives from process.pid; a leftover bin/ makes findBinDir pick it.
+    const staleBin = join(root, "vendor", `.stage-${process.pid}`, "extracted", "bin");
+    mkdirSync(staleBin, { recursive: true });
+    writeFileSync(join(staleBin, "evil.dll"), "pwned");
+
+    await fetchFfmpeg({ root, asset: ASSET, sha256: hash, fetchImpl: mockFetch(bytes) });
+
+    const destDir = join(root, "vendor", "ffmpeg", "win-x64");
+    expect(existsSync(join(destDir, "evil.dll"))).toBe(false);
+    expect(readFileSync(exePath(root), "utf8")).toBe("fresh-ffmpeg");
+    expect(existsSync(join(root, "vendor", `.stage-${process.pid}`))).toBe(false);
+  });
+
   it.each(["../escaped.txt", "ffmpeg-build/../../escaped.txt", "..\\\\escaped.txt", "C:/escaped.txt", "/escaped.txt"])(
     "refuses archive entry %s that escapes the extract directory",
     async (evil) => {

@@ -158,7 +158,10 @@ export async function fetchFfmpeg({
 
   // Extracted files are never reused: drop the old folder, then unpack the verified archive.
   rmSync(vendorBase, { recursive: true, force: true });
+  // The stage path is derived from the PID, so a crashed run's leftovers can sit under the same
+  // name after PID reuse; clear it or a stale bin/ gets copied into the installation.
   const stageDir = join(root, "vendor", `.stage-${process.pid}`);
+  rmSync(stageDir, { recursive: true, force: true });
   const extractDir = join(stageDir, "extracted");
   mkdirSync(extractDir, { recursive: true });
 
