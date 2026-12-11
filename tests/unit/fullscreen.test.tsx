@@ -178,7 +178,7 @@ describe("app-wide full screen", () => {
 
     const findBar = document.createElement("div");
     findBar.className = "uv-find-bar";
-    document.body.appendChild(findBar);
+    container.querySelector(".tab-panel:not([hidden])")!.appendChild(findBar);
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(true);
     findBar.remove();
@@ -189,6 +189,21 @@ describe("app-wide full screen", () => {
     expect(app().classList.contains("is-fullscreen")).toBe(true);
     delete (document as any).fullscreenElement;
     stage.remove();
+
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
+    expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+
+  it("a find bar in a hidden tab does not own Escape on the active tab", async () => {
+    await renderApp();
+    await openFiles(makeSource("a.txt"), makeSource("b.txt"));
+    await enterWithF11();
+    expect(viewerText()).toContain("b.txt");
+
+    const findBar = document.createElement("div");
+    findBar.className = "uv-find-bar";
+    container.querySelectorAll(".tab-panel")[0]!.appendChild(findBar);
 
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(false);

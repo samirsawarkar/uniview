@@ -25,6 +25,8 @@ export function pickWithInput(): Promise<FileSource[]> {
 
 export function createWebBridge(kind: "web" | "capacitor" = "web"): ShellBridge {
   const listeners = new Set<(files: FileSource[]) => void>();
+  // App mode is its own state: a viewer's element full screen can sit on top of it and must not clear it.
+  let appFullScreen = false;
   // Files handed over before the UI subscribed (a share intent at cold start) wait here.
   const queued: FileSource[][] = [];
   // Let platform glue (Capacitor intents, tests) hand files to the app.
@@ -46,16 +48,26 @@ export function createWebBridge(kind: "web" | "capacitor" = "web"): ShellBridge 
     setFullScreen: async (on) => {
       try {
         if (on) {
+          appFullScreen = true;
           if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.();
-        } else if (document.fullscreenElement === document.documentElement) {
-          await document.exitFullscreen?.();
+        } else {
+          appFullScreen = false;
+          // A child viewer may be on top; leave every level so the app really returns to the page.
+          for (let depth = 0; document.fullscreenElement && depth < 8; depth++) {
+            await document.exitFullscreen?.();
+          }
         }
       } catch {
         // No Fullscreen API (or it was refused): the UI still hides, which is the documented fallback.
       }
     },
     onFullScreenChange(cb) {
-      const handler = () => cb(document.fullscreenElement === document.documentElement);
+      const handler = () => {
+        if (document.fullscreenElement === null) appFullScreen = false;
+        else if (document.fullscreenElement === document.documentElement) appFullScreen = true;
+        // Any other element is a child viewer on top: the app's own mode does not change.
+        cb(appFullScreen);
+      };
       document.addEventListener("fullscreenchange", handler);
       return () => document.removeEventListener("fullscreenchange", handler);
     },

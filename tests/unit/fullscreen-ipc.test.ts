@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createSetFullScreenHandler } from "../../electron/lib/window-lifecycle.mjs";
 
-function makeWindow() {
-  return { setFullScreen: vi.fn() };
+function makeWindow({ maximized = false } = {}) {
+  return { setFullScreen: vi.fn(), isMaximized: vi.fn(() => maximized), maximize: vi.fn() };
 }
 
 describe("uniview:set-full-screen handler", () => {
@@ -36,6 +36,34 @@ describe("uniview:set-full-screen handler", () => {
       handler({ sender: "sender" } as never, value);
     }
     expect(window.setFullScreen).not.toHaveBeenCalled();
+  });
+
+  it("restores a maximised window after it leaves full screen", () => {
+    const window = makeWindow({ maximized: true });
+    const handler = createSetFullScreenHandler({
+      BrowserWindow: { fromWebContents: () => window },
+      fromApp: () => true,
+    });
+
+    handler({ sender: "sender" } as never, true);
+    handler({ sender: "sender" } as never, false);
+
+    expect(window.setFullScreen).toHaveBeenNthCalledWith(1, true);
+    expect(window.setFullScreen).toHaveBeenNthCalledWith(2, false);
+    expect(window.maximize).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not maximise a window that was not maximised", () => {
+    const window = makeWindow();
+    const handler = createSetFullScreenHandler({
+      BrowserWindow: { fromWebContents: () => window },
+      fromApp: () => true,
+    });
+
+    handler({ sender: "sender" } as never, true);
+    handler({ sender: "sender" } as never, false);
+
+    expect(window.maximize).not.toHaveBeenCalled();
   });
 
   it("rejects a sender that is not the app's own frame", () => {

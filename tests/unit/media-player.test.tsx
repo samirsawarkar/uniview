@@ -6,6 +6,9 @@ import MediaViewer from "../../src/viewers/MediaViewer";
 import type { Detection, FileSource } from "../../src/core/types";
 import type { MediaServices } from "../../src/viewers/media/services";
 
+let shellKind: "web" | "electron" = "web";
+vi.mock("../../src/shells", () => ({ getBridge: () => ({ kind: shellKind }) }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 function makeSource(name = "demo.mp4", size = 1024): FileSource {
@@ -83,6 +86,10 @@ function stubMediaElement(el: HTMLMediaElement, initialDuration = 100) {
   });
 }
 
+function setFullscreenElement(el: Element | null) {
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => el });
+}
+
 function makeFakeServices(overrides: Partial<MediaServices> = {}): MediaServices {
   const resumeStore = new Map<string, number>();
   return {
@@ -131,6 +138,7 @@ function keyDown(key: string, opts: KeyboardEventInit = {}) {
 describe("MediaViewer player-ui", () => {
   beforeEach(() => {
     localStorage.clear();
+    shellKind = "web";
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -141,6 +149,8 @@ describe("MediaViewer player-ui", () => {
       root.unmount();
     });
     container.remove();
+    delete (document as { fullscreenElement?: unknown }).fullscreenElement;
+    delete (document as { exitFullscreen?: unknown }).exitFullscreen;
     vi.useRealTimers();
   });
 
@@ -579,5 +589,46 @@ describe("MediaViewer player-ui", () => {
     });
     await renderPlayer({ source: makeSource("weird2.avi", 1024), services: nullStreamServices });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("Cannot play");
+  });
+
+  it("in web app full screen, F fills the video stage instead of leaving app full screen", async () => {
+    await renderPlayer();
+    const stage = container.querySelector(".media-viewer") as HTMLElement;
+    const request = vi.fn(async () => setFullscreenElement(stage));
+    (stage as any).requestFullscreen = request;
+    const exit = vi.fn(async () => setFullscreenElement(document.documentElement));
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit });
+
+    setFullscreenElement(document.documentElement);
+    keyDown("f", { code: "KeyF" });
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(exit).not.toHaveBeenCalled();
+
+    setFullscreenElement(stage);
+    keyDown("f", { code: "KeyF" });
+
+    expect(exit).toHaveBeenCalledTimes(1);
+  });
+
+  it("in Electron app full screen, F toggles player full screen and never exits app full screen", async () => {
+    shellKind = "electron";
+    await renderPlayer();
+    const stage = container.querySelector(".media-viewer") as HTMLElement;
+    const request = vi.fn();
+    (stage as any).requestFullscreen = request;
+    const exit = vi.fn();
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exit });
+    setFullscreenElement(document.documentElement);
+
+    keyDown("f", { code: "KeyF" });
+    expect(stage.classList.contains("is-player-fullscreen")).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+
+    keyDown("f", { code: "KeyF" });
+    expect(stage.classList.contains("is-player-fullscreen")).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
   });
 });

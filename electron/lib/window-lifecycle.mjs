@@ -50,11 +50,21 @@ export function isNewWindowShortcut(input, platform = process.platform) {
  * @returns {(event: any, on: unknown) => void}
  */
 export function createSetFullScreenHandler({ BrowserWindow, fromApp = () => false }) {
+  // Full screen hides the maximised state; remember it so leaving restores the same window.
+  const maximizedBefore = new WeakMap();
   return (event, on) => {
     if (!fromApp(event)) throw new Error("Request refused: unknown sender");
     if (typeof on !== "boolean") return;
     const target = BrowserWindow?.fromWebContents?.(event?.sender);
-    if (target) target.setFullScreen(on);
+    if (!target) return;
+    if (on) {
+      if (typeof target.isMaximized === "function") maximizedBefore.set(target, target.isMaximized() === true);
+      target.setFullScreen(true);
+      return;
+    }
+    target.setFullScreen(false);
+    if (maximizedBefore.get(target) === true && typeof target.maximize === "function") target.maximize();
+    maximizedBefore.delete(target);
   };
 }
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FileSource } from "../core/types";
+import { getBridge } from "../shells";
 import { parseSubtitles } from "../core/subtitles";
 import { Loading, useLoad, useReady } from "./common";
 import type { ViewerProps } from "./types";
@@ -208,6 +209,7 @@ export default function MediaViewer({
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showStats, setShowStats] = useState(false);
+  const [playerFullScreen, setPlayerFullScreen] = useState(false);
 
   const [subtitleDelay, setSubtitleDelay] = useState(0);
   const [showPlaylist, setShowPlaylist] = useState(false);
@@ -421,7 +423,13 @@ export default function MediaViewer({
   const toggleFullscreen = useCallback(() => {
     const el = stageRef.current;
     if (!el) return;
-    if (document.fullscreenElement) {
+    // The desktop window is already full screen in app mode: fill the viewer with the player instead
+    // of asking the Web Fullscreen API, whose exit would take the app out of full screen too.
+    if (getBridge().kind === "electron") {
+      setPlayerFullScreen((on) => !on);
+      return;
+    }
+    if (document.fullscreenElement === el) {
       void document.exitFullscreen?.();
     } else {
       void el.requestFullscreen?.();
@@ -578,6 +586,11 @@ export default function MediaViewer({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (playerFullScreen && e.key === "Escape") {
+        e.preventDefault();
+        setPlayerFullScreen(false);
+        return;
+      }
       if (isEditableTarget(e.target)) return;
       const action = keyToAction(e, { paused: mediaRef.current?.paused ?? paused });
       if (!action) return;
@@ -587,7 +600,7 @@ export default function MediaViewer({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, paused, handleAction, resetIdleTimer]);
+  }, [active, paused, handleAction, resetIdleTimer, playerFullScreen]);
 
   // Periodic resume save (every 5s while playing) + unmount/source-change save
   const resumeStateRef = useRef({ displayTime, totalDuration, ended });
@@ -727,7 +740,7 @@ export default function MediaViewer({
   return (
     <div
       ref={stageRef}
-      className={`viewer media-viewer ${isVideo ? "is-video" : "is-audio"}`}
+      className={`viewer media-viewer ${isVideo ? "is-video" : "is-audio"}${playerFullScreen ? " is-player-fullscreen" : ""}`}
       onMouseMove={resetIdleTimer}
       onClick={() => setContextMenu(null)}
     >
