@@ -13,7 +13,7 @@ import { installShutdownDismiss } from "./lib/review-ipc.mjs";
 import { createAppAgents, detectEarlyArgv, runEarlyCli, runEarlyMcp, buildEarlyLaunchOptions } from "./lib/app-agents.mjs";
 import { buildMcpErrorMessage } from "./lib/mcp-runner.mjs";
 import { GrantStore, checkReadArgs, contentType, filesFromArgv, isAllowedUrl, isAppFrame, parseRange, safeJoin } from "./lib/core.mjs";
-import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone } from "./lib/window-lifecycle.mjs";
+import { isNewWindowShortcut, shouldStopAppAgentsOnRenderProcessGone, windowSessionArgs } from "./lib/window-lifecycle.mjs";
 import { createAgentConnect } from "./lib/agent-connect.mjs";
 import { createFfmpegMedia } from "./lib/ffmpeg-media.mjs";
 import { createMediaFiles } from "./lib/media-files.mjs";
@@ -106,16 +106,17 @@ if (!process.env.VITEST) {
   }
 }
 
-async function grantFile(path, store = grants) {
+async function grantFile(path, store = grants, recordable = false) {
   const s = await stat(path);
   if (!s.isFile()) throw new Error(`${path} is not a file`);
-  return { token: store.grant(path, s.size), name: basename(path), path, size: s.size };
+  return { token: store.grant(path, s.size, { recordable }), name: basename(path), path, size: s.size };
 }
 
 /**
- * Opening files the person chose (dialog, open-path for drop/recents/omnibox, restore by session id).
- * Every user open is recorded in the main-owned session store; files an agent holds are never recorded,
- * and restore only re-grants ids from that record, so renderer storage cannot widen access.
+ * Opening files the person chose. The session record is added to only by main: dialog results, argv/open-with,
+ * the drop paths the preload resolves from real File handles, and restore ids from main's own record.
+ * uniview:open-path grants a renderer-named path for this run but never records it; files an agent holds are
+ * never recorded either.
  */
 export function createFileOpenHandlers({
   grants: store,
@@ -127,7 +128,7 @@ export function createFileOpenHandlers({
   fromApp: checkApp = fromApp,
 }) {
   async function userOpened(path) {
-    const file = await grantFile(path, store);
+    const file = await grantFile(path, store, true);
     if (sessions && !(await isAgentPath(path))) {
       try {
         file.restoreId = await sessions.record(path);
@@ -144,14 +145,45 @@ export function createFileOpenHandlers({
         if (res.canceled) return [];
         return Promise.all(res.filePaths.map(userOpened));
       }, checkApp),
+      // The preload turns real OS File handles into paths with webUtils.getPathForFile before calling this.
+      "uniview:drop": guard(async (_e, paths) => {
+        if (!Array.isArray(paths) || !paths.length || paths.length > 100) throw new Error("Invalid paths");
+        return Promise.all(
+          paths.map((path) => {
+            if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
+            return userOpened(path);
+          })
+        );
+      }, checkApp),
       "uniview:open-path": guard(async (_e, path) => {
         if (typeof path !== "string" || !path || path.length > 32767) throw new Error("Invalid path");
-        return userOpened(path.startsWith("~") ? join(home(), path.slice(1)) : path);
+        return grantFile(path.startsWith("~") ? join(home(), path.slice(1)) : path, store);
       }, checkApp),
       "uniview:session-restore": guard(async (_e, id) => {
         const path = sessions ? await sessions.resolve(id) : undefined;
         if (!path) throw new Error("Not part of a saved session");
-        return { ...(await grantFile(path, store)), restoreId: id };
+        return { ...(await grantFile(path, store, true)), restoreId: id };
+      }, checkApp),
+      // The token is one main minted for a media sibling of a file the user opened; the renderer never sends a path.
+      "uniview:record-tab": guard(async (_e, token) => {
+        const entry = store.get(token);
+        if (!sessions || !entry || entry.handle || !entry.recordable) throw new Error("Not a file the user opened");
+        return sessions.record(entry.path);
+      }, checkApp),
+      // Stat-only existence pass for the saved tabs: no grants, no reads.
+      "uniview:session-missing": guard(async (_e, ids) => {
+        if (!Array.isArray(ids)) return [];
+        const missing = [];
+        for (const id of ids.slice(0, 50)) {
+          const path = sessions ? await sessions.resolve(id) : undefined;
+          if (path) {
+            try {
+              if ((await stat(path)).isFile()) continue;
+            } catch {}
+          }
+          missing.push(id);
+        }
+        return missing;
       }, checkApp),
     },
   };
@@ -441,11 +473,14 @@ export function createMediaControllers({
       if (!resolved) throw new Error("Request refused: unknown token");
       if (resolved.isAgent) return [];
       const list = await mediaFiles.siblings(resolved.path);
+      // Siblings of a file main saw the user open may join the session record when they become tabs.
+      const recordable = Boolean(grants.get(token)?.recordable);
       return list.map((s) => ({
-        token: grants.grant(s.path, s.size),
+        token: grants.grant(s.path, s.size, { recordable }),
         name: s.name,
         path: s.path,
         size: s.size,
+        ...(recordable ? { recordable: true } : {}),
       }));
     }),
 
@@ -906,7 +941,9 @@ async function start() {
   void openPaths(filesFromArgv(process.argv, app.isPackaged));
 }
 
+let windowCount = 0;
 async function createWindow() {
+  const session = windowSessionArgs(windowCount++);
   const window = new BrowserWindow({
     width: 1280,
     height: 840,
@@ -921,7 +958,10 @@ async function createWindow() {
       preload: join(here, "preload.cjs"),
       sandbox: true,
       // The E2E hooks flag is a build fact, not an env var the app can be talked into: packaged builds never get it.
-      additionalArguments: !app.isPackaged && process.env.UNIVIEW_E2E === "1" ? ["--uniview-e2e"] : [],
+      additionalArguments: [
+        ...(!app.isPackaged && process.env.UNIVIEW_E2E === "1" ? ["--uniview-e2e"] : []),
+        ...session.args,
+      ],
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: true,

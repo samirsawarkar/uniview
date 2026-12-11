@@ -11,7 +11,7 @@ import { TabStrip, type StripTab } from "./tabs/TabStrip";
 import { moveTab } from "./tabs/tab-order";
 import { dayBucket, relativeTime } from "./tabs/relative-time";
 import { loadPinned, recentPinKey, savePinned } from "./tabs/pinned";
-import { loadSession, saveSession, type SavedTab } from "./session";
+import { loadSession, saveSession, mergeSessionSlot, type SavedTab, type SavedSession } from "./session";
 import "./app-shell.css";
 import { SharingPanel } from "./remote/SharingPanel";
 import { AgentsPanel } from "./AgentsPanel";
@@ -52,6 +52,9 @@ type ClosedEntry =
 
 const homeTab = (): Tab => ({ id: `home-${Math.random().toString(36).slice(2)}`, source: null });
 
+/** A tab that shows Home: no file, no page, and not a saved tab still waiting to load. */
+const isEmptyTab = (t: Tab) => !t.source && !t.page && !t.restore;
+
 declare global {
   interface Window {
     __univiewMetrics?: { name: string; kind?: FormatKind; ms: number }[];
@@ -80,6 +83,18 @@ export function App() {
   const closedTabs = useRef<ClosedEntry[]>([]);
   const dragDepth = useRef(0);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
+  const sessionSlot = bridge.windowSession?.id ?? "main";
+  const restoreSessionOnLaunch = bridge.windowSession?.restore ?? true;
+
+  /** Media siblings of a trusted open can join the session record once they become a tab. */
+  const recordRestorable = useCallback((f: FileSource) => {
+    if (f.restoreId || !f.recordable || !bridge.recordTab) return;
+    void bridge.recordTab(f).then((id) => {
+      if (!id) return;
+      f.restoreId = id;
+      setTabs((prev) => prev.map((t) => (t.source === f ? { ...t, source: f } : t)));
+    }).catch(() => {});
+  }, [bridge]);
 
   const openFiles = useCallback((files: FileSource[], replaceHome = true) => {
     if (!files.length) return;
@@ -125,7 +140,7 @@ export function App() {
     if (created.length > 0) {
       const idx = next.findIndex((t) => t.id === activeId);
       // Opening from the home tab replaces it, like typing a URL into Chrome's new tab page.
-      if (replaceHome && idx >= 0 && next[idx]!.source === null && !next[idx]!.restore) next.splice(idx, 1, ...created);
+      if (replaceHome && idx >= 0 && isEmptyTab(next[idx]!)) next.splice(idx, 1, ...created);
       else next.splice(idx + 1, 0, ...created);
       focusedId = created[created.length - 1]!.id;
     }
@@ -142,10 +157,11 @@ export function App() {
     else if (next.length > 0) setActiveId(next[next.length - 1]!.id);
 
     for (const f of files) {
+      recordRestorable(f);
       if (f.remote) {
         setRecents(rememberRecent({ name: f.name, size: f.size, remote: f.remote }));
       } else {
-        setRecents(rememberRecent({ name: f.name, path: f.path, size: f.size }));
+        setRecents(rememberRecent({ name: f.name, path: f.path, size: f.size, restoreId: f.restoreId }));
         if (f.path && bridge.fileIcon) {
           const targetPath = f.path;
           void bridge.fileIcon(f, "normal").then((blob) => {
@@ -161,7 +177,7 @@ export function App() {
         }
       }
     }
-  }, [activeId, bridge]);
+  }, [activeId, bridge, recordRestorable]);
 
   const replaceTabSource = useCallback((tabId: string, file: FileSource) => {
     const oldSource = tabsRef.current.find((t) => t.id === tabId)?.source;
@@ -183,12 +199,13 @@ export function App() {
         oldSource.release();
       } catch {}
     }
+    recordRestorable(file);
     if (file.remote) {
       setRecents(rememberRecent({ name: file.name, size: file.size, remote: file.remote }));
     } else {
-      setRecents(rememberRecent({ name: file.name, path: file.path, size: file.size }));
+      setRecents(rememberRecent({ name: file.name, path: file.path, size: file.size, restoreId: file.restoreId }));
     }
-  }, []);
+  }, [recordRestorable]);
 
   const releaseTab = useCallback((tab: Tab) => {
     try {
@@ -255,7 +272,7 @@ export function App() {
       }
       const i = prev.findIndex((x) => x.id === activeId);
       const next = [...prev];
-      if (i >= 0 && (replaceActive ? !next[i]!.source && !next[i]!.page : false)) next.splice(i, 1, t);
+      if (i >= 0 && (replaceActive ? isEmptyTab(next[i]!) : false)) next.splice(i, 1, t);
       else next.splice(i + 1, 0, t);
       setActiveId(t.id);
       return next;
@@ -273,7 +290,7 @@ export function App() {
   }, []);
 
   const goHome = useCallback(() => {
-    const existing = tabs.find((t) => !t.source && !t.page);
+    const existing = tabs.find(isEmptyTab);
     if (existing) {
       setActiveId(existing.id);
     } else {
@@ -336,6 +353,15 @@ export function App() {
       return;
     }
     if (r.path) {
+      // A recent main handed an id for reopens through the main-owned record; the id is opaque, not a path.
+      if (r.restoreId && bridge.restoreSession) {
+        try {
+          openFiles([await bridge.restoreSession(r.restoreId)]);
+          return;
+        } catch {
+          /* the record forgot it or the file is gone: fall back to a path open below */
+        }
+      }
       void openPath(r.path);
     }
   }, [bridge, hosts, openFiles, openPath]);
@@ -365,17 +391,56 @@ export function App() {
 
   // Restore the last session's tabs on launch as unloaded entries; the main process re-grants a file
   // (by its opaque restore id) only when its tab is first shown, so launch never reads every file at once.
+  // Only the first window restores; each window saves into its own slot.
   useEffect(() => {
     if (restoreStarted.current) return;
     restoreStarted.current = true;
-    const saved = bridge.restoreSession ? loadSession() : null;
-    if (saved) {
-      const restored: Tab[] = saved.tabs.map((s) => ({ id: `restore-${Math.random().toString(36).slice(2)}`, source: null, restore: s }));
-      setTabs(restored);
-      setActiveId(restored[saved.active]!.id);
+    const saved = restoreSessionOnLaunch && bridge.restoreSession ? loadSession(sessionSlot) : null;
+
+    const apply = (session: SavedSession | null, missing: string[] = []) => {
+      if (session) {
+        const gone = new Set(missing);
+        const kept = session.tabs.filter((t) => !gone.has(t.id));
+        if (kept.length) {
+          const restored: Tab[] = kept.map((s) => ({
+            id: `restore-${Math.random().toString(36).slice(2)}`,
+            source: null,
+            restore: s,
+          }));
+          const wanted = session.tabs[session.active]?.id;
+          const index = Math.max(0, kept.findIndex((t) => t.id === wanted));
+          setTabs(restored);
+          setActiveId(restored[index]!.id);
+        }
+        if (missing.length) {
+          setNotice(`${missing.length} file${missing.length === 1 ? "" : "s"} could not be reopened`);
+        }
+      }
+      setSessionRestored(true);
+    };
+
+    if (!saved) {
+      apply(null);
+      return;
     }
-    setSessionRestored(true);
-  }, [bridge]);
+    if (!bridge.sessionMissing) {
+      apply(saved);
+      return;
+    }
+    // A stat-only pass in main filters missing files before any restored tab is shown or activated.
+    let cancelled = false;
+    void bridge.sessionMissing(saved.tabs.map((t) => t.id)).then(
+      (missing) => {
+        if (!cancelled) apply(saved, missing);
+      },
+      () => {
+        if (!cancelled) apply(saved);
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [bridge, restoreSessionOnLaunch, sessionSlot]);
 
   const restoring = useRef(new Set<string>());
   useEffect(() => {
@@ -416,11 +481,23 @@ export function App() {
       if (tab.id === activeId) activeIndex = saved.length;
       saved.push(entry);
     }
-    saveSession(saved, Math.max(0, activeIndex));
-  }, [tabs, activeId, sessionRestored]);
+    saveSession(saved, Math.max(0, activeIndex), sessionSlot);
+  }, [tabs, activeId, sessionRestored, sessionSlot]);
 
-  // Files from the OS: file associations, second instance, share/VIEW intents.
-  useEffect(() => bridge.onExternalOpen((files) => openFiles(files)), [bridge, openFiles]);
+  // Merge this window's tabs into the main slot when the window goes away, like Chrome folding windows on quit.
+  useEffect(() => {
+    if (sessionSlot === "main") return;
+    const merge = () => mergeSessionSlot(sessionSlot);
+    window.addEventListener("pagehide", merge);
+    return () => window.removeEventListener("pagehide", merge);
+  }, [sessionSlot]);
+
+  // Files from the OS: file associations, second instance, share/VIEW intents. Subscribe only after the
+  // session restore has committed its tabs; the preload flushes queued opens synchronously on subscribe.
+  useEffect(() => {
+    if (!sessionRestored) return;
+    return bridge.onExternalOpen((files) => openFiles(files));
+  }, [bridge, openFiles, sessionRestored]);
 
   // Agent subscriptions for view, review, and close-tab events
   useEffect(() => {
@@ -455,7 +532,7 @@ export function App() {
       setTabs((prev) => {
         const next = [...prev];
         const idx = next.findIndex((t) => t.id === activeId);
-        if (idx >= 0 && next[idx]!.source === null && !next[idx]!.page) {
+        if (idx >= 0 && isEmptyTab(next[idx]!)) {
           next.splice(idx, 1, newTab);
         } else {
           next.push(newTab);
@@ -494,7 +571,7 @@ export function App() {
       setTabs((prev) => {
         const next = [...prev];
         const idx = next.findIndex((t) => t.id === activeId);
-        if (idx >= 0 && next[idx]!.source === null && !next[idx]!.page) {
+        if (idx >= 0 && isEmptyTab(next[idx]!)) {
           next.splice(idx, 1, newTab);
         } else {
           next.push(newTab);
@@ -706,11 +783,12 @@ export function App() {
       dragDepth.current = 0;
       setDragging(false);
       const files = Array.from(e.dataTransfer?.files ?? []);
-      const electronPath = (f: File) => (window as unknown as { uniview?: { pathOf?: (f: File) => string } }).uniview?.pathOf?.(f);
-      const paths = files.map(electronPath);
-      if (bridge.openPath && paths.every(Boolean)) {
-        // Desktop: reopen through the main process so the grant, streaming and recents use the real path.
-        void Promise.all(paths.map((p) => bridge.openPath!(p!))).then((s) => openFiles(s), (err: Error) => setNotice(err.message));
+      if (bridge.openDropped) {
+        // Desktop: the preload resolves real OS paths with webUtils and main records them as user opens.
+        void bridge.openDropped(files).then(
+          (s) => openFiles(s.length ? s : files.map((f) => blobSource(f, f.name))),
+          (err: Error) => setNotice(err.message)
+        );
       } else {
         openFiles(files.map((f) => blobSource(f, f.name)));
       }
@@ -1161,7 +1239,10 @@ function Home({
           <button
             type="button"
             className="link small"
-            onClick={() => onForget(r)}
+            onClick={() => {
+              if (pinnedHere) setPinned(savePinned(pinned.filter((k) => k !== key)));
+              onForget(r);
+            }}
             aria-label={`Remove ${r.name} from recent`}
           >
             Remove

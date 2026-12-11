@@ -5,18 +5,40 @@ import * as fsPromises from "node:fs/promises";
 import { dirname } from "node:path";
 
 const ID = /^[0-9a-f]{32}$/;
+const MAX_BYTES = 1024 * 1024;
 
 /**
- * @param {{ file: string, fs?: typeof fsPromises, limit?: number, platform?: string }} opts
+ * @param {{ file: string, fs?: typeof fsPromises, limit?: number, platform?: string, maxBytes?: number }} opts
  */
-export function createSessionStore({ file, fs = fsPromises, limit = 100, platform = process.platform }) {
+export function createSessionStore({
+  file,
+  fs = fsPromises,
+  limit = 50,
+  platform = process.platform,
+  maxBytes = MAX_BYTES,
+}) {
   const key = (p) => (platform === "win32" ? p.toLowerCase() : p);
   /** Newest first. @type {Promise<{ id: string, path: string }[]>} */
   let entries = null;
   let writing = Promise.resolve();
 
+  // Read at most maxBytes + 1: a large or replaced file is treated as no record, never parsed whole.
+  async function readCapped() {
+    let handle;
+    try {
+      handle = await fs.open(file, "r");
+      const info = await handle.stat();
+      const size = Math.min(Number(info.size) || 0, maxBytes + 1);
+      const buf = Buffer.alloc(size);
+      const { bytesRead } = await handle.read(buf, 0, size, 0);
+      return bytesRead > maxBytes ? "" : buf.toString("utf8", 0, bytesRead);
+    } finally {
+      if (handle) await handle.close().catch(() => {});
+    }
+  }
+
   const load = () =>
-    (entries ??= fs.readFile(file, "utf8").then(
+    (entries ??= readCapped().then(
       (raw) => {
         const data = JSON.parse(raw);
         return Array.isArray(data?.entries)
@@ -30,7 +52,15 @@ export function createSessionStore({ file, fs = fsPromises, limit = 100, platfor
     writing = writing
       .then(async () => {
         await fs.mkdir(dirname(file), { recursive: true });
-        await fs.writeFile(file, JSON.stringify({ entries: list }), "utf8");
+        // Write a sibling temp file, then rename over the record: a crash leaves the old file intact.
+        const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+        try {
+          await fs.writeFile(tmp, JSON.stringify({ entries: list }), "utf8");
+          await fs.rename(tmp, file);
+        } catch (err) {
+          await fs.unlink(tmp).catch(() => {});
+          throw err;
+        }
       })
       .catch((err) => console.warn("Could not save the session record", err?.message));
     return writing;

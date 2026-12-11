@@ -25,6 +25,8 @@ export interface FileSource {
   reopen?(): Promise<FileSource>;
   /** Opaque id the desktop shell's own session record knows this file by; absent for anything not restorable. */
   restoreId?: string;
+  /** Main may add this file to its own record when it becomes a tab (media siblings of a trusted open). */
+  recordable?: boolean;
 }
 
 export interface MediaBridgeInfo {
@@ -76,6 +78,14 @@ export interface ShellBridge {
   openPath?(path: string): Promise<FileSource>;
   /** Reopen a file from the last session by its restoreId; rejects for ids the shell did not record. */
   restoreSession?(id: string): Promise<FileSource>;
+  /** Ask the desktop shell to remember a main-granted tab and return its restoreId. */
+  recordTab?(source: FileSource): Promise<string | undefined>;
+  /** Which saved restore ids point at files that no longer exist (stat only, no grants). */
+  sessionMissing?(ids: string[]): Promise<string[]>;
+  /** Open OS-dropped File handles that the preload resolved to real paths (desktop only). */
+  openDropped?(files: File[]): Promise<FileSource[]>;
+  /** This window's session slot; only the first window restores the previous session. */
+  windowSession?: { id: string; restore: boolean };
   onExternalOpen(cb: (files: FileSource[]) => void): () => void;
   onExternalOpenError?(cb: (message: string) => void): () => void;
   revealInFolder?(source: FileSource): void;

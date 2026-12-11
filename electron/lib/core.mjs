@@ -30,7 +30,12 @@ export class GrantStore {
   #byToken = new Map();
   #byPath = new Map();
 
-  grant(path, size) {
+  /**
+   * @param {string} path
+   * @param {number} size
+   * @param {{ recordable?: boolean }} [opts] recordable marks a grant whose path main may add to its session record
+   */
+  grant(path, size, { recordable = false } = {}) {
     const key = process.platform === "win32" ? path.toLowerCase() : path;
     const existing = this.#byPath.get(key);
     if (existing) {
@@ -38,7 +43,7 @@ export class GrantStore {
       return existing.token;
     }
     const token = randomBytes(16).toString("hex");
-    const entry = { token, path, size };
+    const entry = { token, path, size, recordable };
     this.#byToken.set(token, entry);
     this.#byPath.set(key, entry);
     return token;

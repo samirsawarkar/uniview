@@ -108,6 +108,11 @@ export interface ElectronApi {
   pickFiles(): Promise<GrantedFile[]>;
   openPath(path: string): Promise<GrantedFile>;
   restoreSession?(id: string): Promise<GrantedFile>;
+  /** Remember a main-granted media sibling by its token; main resolves the path itself. */
+  recordTab?(token: string): Promise<string>;
+  sessionMissing?(ids: string[]): Promise<string[]>;
+  openDropped?(files: File[]): Promise<GrantedFile[]>;
+  windowSession?: { id: string; restore: boolean };
   readRange(token: string, start: number, end: number, scopeId?: string): Promise<ArrayBuffer>;
   reveal(token: string): void;
   onOpenFiles(cb: (files: GrantedFile[]) => void): () => void;
@@ -154,6 +159,8 @@ export interface GrantedFile {
   sessionId?: string;
   /** Set by the main process for files recorded in its session store. */
   restoreId?: string;
+  /** Main may record this file when the renderer opens it as a tab (media siblings of a trusted open). */
+  recordable?: boolean;
 }
 
 export function hasElectronApi(): boolean {
@@ -197,6 +204,7 @@ export function toSource(f: GrantedFile, ownsScope = true): FileSource {
     size: f.size,
     path: f.path,
     ...(f.restoreId && !f.scopeId ? { restoreId: f.restoreId } : {}),
+    ...(f.recordable && !f.scopeId ? { recordable: true } : {}),
     readAll: async (signal) => {
       if (f.scopeId && typeof fetch === "function") {
         try {
@@ -312,6 +320,15 @@ export function createElectronBridge(): ShellBridge {
     pickFiles: async () => (await api().pickFiles()).map((f) => toSource(f)),
     openPath: async (path) => toSource(await api().openPath(path)),
     restoreSession: api().restoreSession ? async (id) => toSource(await api().restoreSession!(id)) : undefined,
+    recordTab: async (source) => {
+      const token = tokens.get(source);
+      if (!token || !api().recordTab) return undefined;
+      return api().recordTab!(token).catch(() => undefined);
+    },
+    sessionMissing: async (ids) => (api().sessionMissing ? api().sessionMissing!(ids) : []),
+    openDropped: async (files) =>
+      api().openDropped ? (await api().openDropped!(files)).map((f) => toSource(f)) : [],
+    windowSession: api().windowSession ?? { id: "main", restore: true },
     onExternalOpen: (cb) => api().onOpenFiles((files) => cb(files.map((f) => toSource(f)))),
     revealInFolder: (source) => {
       const token = tokens.get(source);

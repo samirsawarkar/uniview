@@ -16,7 +16,7 @@ let sourceSeq = 0;
 const restorable: Record<string, { name: string; path: string }> = {};
 const rid = (n: number) => n.toString(16).padStart(32, "0");
 
-function makeSource(name: string, path?: string, size = 2048, restoreId?: string) {
+function makeSource(name: string, path?: string, size = 2048, restoreId?: string, recordable?: boolean) {
   sourceSeq += 1;
   return {
     id: `src-${sourceSeq}`,
@@ -24,6 +24,7 @@ function makeSource(name: string, path?: string, size = 2048, restoreId?: string
     path,
     size,
     restoreId,
+    ...(recordable ? { recordable } : {}),
     readAll: vi.fn(async () => new ArrayBuffer(0)),
     readRange: vi.fn(async () => new ArrayBuffer(0)),
     url: vi.fn(async () => `blob:${name}`),
@@ -456,6 +457,10 @@ describe("App shell", () => {
   beforeEach(() => {
     localStorage.clear();
     delete (window as any).uniview;
+    delete (mockBridge as any).windowSession;
+    delete (mockBridge as any).recordTab;
+    delete (mockBridge as any).sessionMissing;
+    delete (mockBridge as any).openDropped;
     externalOpenCb = null;
     for (const key of Object.keys(filesByPath)) delete filesByPath[key];
     for (const key of Object.keys(restorable)) delete restorable[key];
@@ -470,6 +475,10 @@ describe("App shell", () => {
       root = null;
     }
     delete (window as any).uniview;
+    delete (mockBridge as any).windowSession;
+    delete (mockBridge as any).recordTab;
+    delete (mockBridge as any).sessionMissing;
+    delete (mockBridge as any).openDropped;
     container.remove();
   });
 
@@ -715,5 +724,134 @@ describe("App shell", () => {
     const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
     const active = tabs.find((t) => t.getAttribute("aria-selected") === "true");
     expect(active!.textContent).toContain("beta-report.txt");
+  });
+
+  it("treats pending restored tabs as tabs, not as empty Home tabs, when Home is opened", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    restorable[rid(2)] = { name: "b.txt", path: "C:\\docs\\b.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({ tabs: [{ id: rid(1), name: "a.txt" }, { id: rid(2), name: "b.txt" }], active: 1 })
+    );
+    await renderApp();
+    await flush();
+    expect(titles()).toEqual(["a.txt", "b.txt"]);
+
+    await act(async () => {
+      press("l", { ctrlKey: true });
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="home-button"]')!.click();
+    });
+
+    expect(container.querySelector(".home")).toBeTruthy();
+    expect(titles()).toEqual(["a.txt", "b.txt", "New tab"]);
+  });
+
+  it("keeps the restored session when an external open arrives while the app mounts", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({ tabs: [{ id: rid(1), name: "a.txt" }], active: 0 })
+    );
+    mockBridge.onExternalOpen.mockImplementationOnce((cb: (files: any[]) => void) => {
+      cb([makeSource("launch.txt", "C:\\launch.txt", 2)]);
+      return () => {};
+    });
+
+    await renderApp();
+    await flush();
+    await flush();
+
+    expect(titles()).toContain("a.txt");
+    expect(titles()).toContain("launch.txt");
+    const stored = JSON.parse(localStorage.getItem("uniview.session.v2")!);
+    expect(stored.tabs).toEqual([{ id: rid(1), name: "a.txt" }]);
+  });
+
+  it("only the first window restores; a new window saves to its own slot", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({ tabs: [{ id: rid(1), name: "a.txt" }], active: 0 })
+    );
+    (mockBridge as any).windowSession = { id: "w1", restore: false };
+
+    await renderApp();
+    await flush();
+
+    expect(mockBridge.restoreSession).not.toHaveBeenCalled();
+    expect(titles()).toEqual(["New tab"]);
+
+    await openFiles(makeSource("b.txt", "C:\\docs\\b.txt", 10, rid(2)));
+    expect(JSON.parse(localStorage.getItem("uniview.session.v2:w1")!).tabs).toEqual([
+      { id: rid(2), name: "b.txt" },
+    ]);
+    expect(JSON.parse(localStorage.getItem("uniview.session.v2")!).tabs).toEqual([
+      { id: rid(1), name: "a.txt" },
+    ]);
+  });
+
+  it("removing a pinned recent unpins it, so reopening the file does not silently re-pin it", async () => {
+    localStorage.setItem(
+      "uniview.recents.v1",
+      JSON.stringify([{ name: "alpha.png", path: "C:\\pics\\alpha.png", size: 2048, openedAt: Date.now() }])
+    );
+    await renderApp();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Pin alpha.png"]')!.click();
+    });
+    expect(loadPinned()).toContain(recentPinKey({ name: "alpha.png", path: "C:\\pics\\alpha.png" }));
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[aria-label="Remove alpha.png from recent"]')!.click();
+    });
+    expect(loadPinned()).toEqual([]);
+
+    await openFiles(makeSource("alpha.png", "C:\\pics\\alpha.png"));
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".tab-new")!.click();
+    });
+    expect(container.querySelector('[aria-label="Unpin alpha.png"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Pin alpha.png"]')).toBeTruthy();
+  });
+
+  it("notes how many restored files no longer exist before any tab is activated", async () => {
+    restorable[rid(1)] = { name: "a.txt", path: "C:\\docs\\a.txt" };
+    localStorage.setItem(
+      "uniview.session.v2",
+      JSON.stringify({
+        tabs: [
+          { id: rid(1), name: "a.txt" },
+          { id: rid(2), name: "gone.txt" },
+          { id: rid(3), name: "gone2.txt" },
+        ],
+        active: 0,
+      })
+    );
+    (mockBridge as any).sessionMissing = vi.fn(async (ids: string[]) => [ids[1], ids[2]]);
+
+    await renderApp();
+    await flush();
+    await flush();
+
+    expect((mockBridge as any).sessionMissing).toHaveBeenCalledWith([rid(1), rid(2), rid(3)]);
+    expect(titles()).toEqual(["a.txt"]);
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("2 files could not be reopened");
+  });
+
+  it("records a media sibling when it becomes a tab, so the session can restore it", async () => {
+    (mockBridge as any).recordTab = vi.fn(async () => rid(9));
+    await renderApp();
+
+    const sibling = makeSource("clip2.mp4", "C:\\videos\\clip2.mp4", 30, undefined, true);
+    await openFiles(sibling);
+    await flush();
+
+    expect((mockBridge as any).recordTab).toHaveBeenCalledWith(sibling);
+    const stored = localStorage.getItem("uniview.session.v2");
+    expect(stored).toBeTruthy();
+    expect(JSON.parse(stored!).tabs).toEqual([{ id: rid(9), name: "clip2.mp4" }]);
   });
 });

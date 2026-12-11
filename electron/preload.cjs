@@ -13,6 +13,12 @@ const openAgentsListeners = new Set();
 const openShareListeners = new Set();
 const themeListeners = new Set();
 
+const sessionSlotArg = process.argv.find((arg) => arg.startsWith("--uniview-session-slot="));
+const windowSession = {
+  id: sessionSlotArg ? sessionSlotArg.slice("--uniview-session-slot=".length) : "main",
+  restore: process.argv.includes("--uniview-restore-session"),
+};
+
 ipcRenderer.on("open-files", (_e, files) => {
   if (!Array.isArray(files)) return;
   if (!listeners.size) queued.push(files);
@@ -59,6 +65,10 @@ contextBridge.exposeInMainWorld("uniview", {
   pickFiles: () => ipcRenderer.invoke("uniview:pick"),
   openPath: (path) => ipcRenderer.invoke("uniview:open-path", String(path)),
   restoreSession: (id) => ipcRenderer.invoke("uniview:session-restore", String(id)),
+  recordTab: (token) => ipcRenderer.invoke("uniview:record-tab", String(token)),
+  sessionMissing: (ids) =>
+    ipcRenderer.invoke("uniview:session-missing", Array.isArray(ids) ? ids.map(String).slice(0, 50) : []),
+  windowSession,
   reopenAgent: (scopeId, token) =>
     ipcRenderer.invoke("uniview:reopen-agent", String(scopeId), String(token)),
   viewGrant: (scopeIdOrArgs, maybePath) => {
@@ -127,13 +137,18 @@ contextBridge.exposeInMainWorld("uniview", {
     pickSubtitle: () => ipcRenderer.invoke("media:pick-subtitle"),
   },
   tabClosed: (scopeId) => ipcRenderer.send("uniview:tab-closed", String(scopeId)),
-  /** Absolute path of a dropped File, so desktop drops stream from disk and appear in recents. */
-  pathOf: (file) => {
-    try {
-      return webUtils.getPathForFile(file) || "";
-    } catch {
-      return "";
+  /** Turn real OS-dropped File handles into recorded opens; the preload, not the renderer, resolves paths. */
+  openDropped: (files) => {
+    const paths = [];
+    for (const file of Array.isArray(files) ? files : []) {
+      try {
+        const p = webUtils.getPathForFile(file);
+        if (p) paths.push(p);
+      } catch {
+        // not a real OS file: it contributes no path
+      }
     }
+    return ipcRenderer.invoke("uniview:drop", paths.slice(0, 100));
   },
   onOpenFiles: (cb) => {
     if (typeof cb !== "function") return () => {};

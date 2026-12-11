@@ -3,6 +3,7 @@ import {
   isNewWindowShortcut,
   hasOtherLiveWindows,
   shouldStopAppAgentsOnRenderProcessGone,
+  windowSessionArgs,
 } from "../../electron/lib/window-lifecycle.mjs";
 
 describe("window-lifecycle: isNewWindowShortcut", () => {
@@ -159,5 +160,20 @@ describe("window-lifecycle: hasOtherLiveWindows & shouldStopAppAgentsOnRenderPro
     const win1 = { isDestroyed: () => false };
     expect(hasOtherLiveWindows([win1, null, undefined], win1)).toBe(false);
     expect(shouldStopAppAgentsOnRenderProcessGone([win1, null, undefined], win1)).toBe(true);
+  });
+});
+
+describe("window-lifecycle: windowSessionArgs", () => {
+  it("restores only the first window and gives every window its own slot", () => {
+    expect(windowSessionArgs(0)).toMatchObject({ slot: "main", restore: true });
+    expect(windowSessionArgs(0).args).toContain("--uniview-restore-session");
+
+    const second = windowSessionArgs(1);
+    const third = windowSessionArgs(2);
+    expect(second.restore).toBe(false);
+    expect(second.slot).toBe("w1");
+    expect(third.slot).toBe("w2");
+    expect(second.args).toContain("--uniview-session-slot=w1");
+    expect(second.args).not.toContain("--uniview-restore-session");
   });
 });
