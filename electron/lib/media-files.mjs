@@ -17,8 +17,9 @@ export const AUDIO_EXTS = Object.freeze([
 export const SUBTITLE_EXTS = Object.freeze(["srt", "vtt", "ass", "ssa"]);
 
 // TIFF (own viewer) and HEIC (no decoder) stay out: this image viewer cannot show them.
+// Everything else detect.ts routes to the image viewer belongs here, or the playlist skips it.
 export const IMAGE_EXTS = Object.freeze([
-  "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico", "svg",
+  "jpg", "jpeg", "jfif", "pjpeg", "png", "apng", "gif", "webp", "avif", "bmp", "ico", "svg",
 ]);
 
 const VIDEO_SET = new Set(VIDEO_EXTS);

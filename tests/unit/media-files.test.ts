@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import path from "node:path";
+import { readFileSync } from "node:fs";
 import {
   VIDEO_EXTS,
   AUDIO_EXTS,
   SUBTITLE_EXTS,
+  IMAGE_EXTS,
   createMediaFiles,
 } from "../../electron/lib/media-files.mjs";
 
@@ -44,10 +46,21 @@ describe("media-files: extension families", () => {
     expect(VIDEO_EXTS).toContain("mkv");
     expect(AUDIO_EXTS).toContain("flac");
     expect(SUBTITLE_EXTS).toEqual(["srt", "vtt", "ass", "ssa"]);
-    for (const ext of [...VIDEO_EXTS, ...AUDIO_EXTS, ...SUBTITLE_EXTS]) {
+    for (const ext of [...VIDEO_EXTS, ...AUDIO_EXTS, ...SUBTITLE_EXTS, ...IMAGE_EXTS]) {
       expect(ext).toBe(ext.toLowerCase());
       expect(ext.startsWith(".")).toBe(false);
     }
+  });
+
+  it("lists exactly the extensions detect.ts sends to the image viewer", () => {
+    const src = readFileSync(path.join(process.cwd(), "src/core/detect.ts"), "utf8");
+    const decl = /const IMAGE_EXTS = new Set\(\[([^\]]*)\]\)/.exec(src);
+    expect(decl).not.toBeNull();
+    const detected = [...decl![1]!.matchAll(/"([a-z0-9]+)"/g)].map((m) => m[1]!);
+    expect(detected.length).toBeGreaterThan(5);
+    // TIFF has its own viewer and HEIC has no decoder, so both stay out of the image playlist.
+    const routed = detected.filter((ext) => !["tif", "tiff", "heic"].includes(ext));
+    expect([...IMAGE_EXTS].sort()).toEqual(routed.sort());
   });
 });
 
@@ -95,6 +108,9 @@ describe("media-files: siblings", () => {
         { name: "e.tif" },
         { name: "f.tiff" },
         { name: "g.heic" },
+        { name: "h.jfif" },
+        { name: "i.pjpeg" },
+        { name: "j.apng" },
         { name: "clip.mp4" },
       ],
     };
@@ -103,6 +119,9 @@ describe("media-files: siblings", () => {
       "b.png",
       "c.webp",
       "d.svg",
+      "h.jfif",
+      "i.pjpeg",
+      "j.apng",
     ]);
   });
 

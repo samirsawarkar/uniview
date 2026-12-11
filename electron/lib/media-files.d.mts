@@ -1,6 +1,8 @@
 export const VIDEO_EXTS: readonly string[];
 export const AUDIO_EXTS: readonly string[];
 export const SUBTITLE_EXTS: readonly string[];
+/** Image extensions the playlist lists: detect.ts's image family minus tif/tiff/heic. */
+export const IMAGE_EXTS: readonly string[];
 
 export interface MediaSibling {
   path: string;

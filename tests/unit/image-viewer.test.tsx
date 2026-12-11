@@ -18,6 +18,59 @@ function makeSource(name: string, size = 1024): FileSource {
   };
 }
 
+/** Minimal little-endian JPEG with an APP1 EXIF block: Make, Model, DateTime, DateTimeOriginal. */
+function exifJpeg(): ArrayBuffer {
+  const str = (s: string) => [...s].map((c) => c.charCodeAt(0)).concat(0);
+  const make = str("Canon");
+  const model = str("EOS R5");
+  const dateTime = str("2024:05:06 07:08:09");
+  const dateOriginal = str("2021:02:03 04:05:06");
+
+  const ifd0 = 8;
+  let cursor = ifd0 + 2 + 4 * 12 + 4;
+  const makeOff = cursor; cursor += make.length;
+  const modelOff = cursor; cursor += model.length;
+  const dateTimeOff = cursor; cursor += dateTime.length;
+  const exifIfd = cursor; cursor += 2 + 12 + 4;
+  const dateOriginalOff = cursor; cursor += dateOriginal.length;
+
+  const tiff = new Uint8Array(cursor);
+  const dv = new DataView(tiff.buffer);
+  tiff.set([0x49, 0x49, 0x2a, 0x00], 0);
+  dv.setUint32(4, ifd0, true);
+  dv.setUint16(ifd0, 4, true);
+  const entry = (i: number, tag: number, type: number, count: number, value: number) => {
+    const e = ifd0 + 2 + i * 12;
+    dv.setUint16(e, tag, true);
+    dv.setUint16(e + 2, type, true);
+    dv.setUint32(e + 4, count, true);
+    dv.setUint32(e + 8, value, true);
+  };
+  entry(0, 0x010f, 2, make.length, makeOff);
+  entry(1, 0x0110, 2, model.length, modelOff);
+  entry(2, 0x0132, 2, dateTime.length, dateTimeOff);
+  entry(3, 0x8769, 4, 1, exifIfd);
+  tiff.set(make, makeOff);
+  tiff.set(model, modelOff);
+  tiff.set(dateTime, dateTimeOff);
+  dv.setUint16(exifIfd, 1, true);
+  dv.setUint16(exifIfd + 2, 0x9003, true);
+  dv.setUint16(exifIfd + 4, 2, true);
+  dv.setUint32(exifIfd + 6, dateOriginal.length, true);
+  dv.setUint32(exifIfd + 10, dateOriginalOff, true);
+  tiff.set(dateOriginal, dateOriginalOff);
+
+  const payload = 6 + tiff.length;
+  const out = new Uint8Array(4 + 2 + payload);
+  const ov = new DataView(out.buffer);
+  ov.setUint16(0, 0xffd8);
+  ov.setUint16(2, 0xffe1);
+  ov.setUint16(4, payload + 2);
+  out.set([0x45, 0x78, 0x69, 0x66, 0, 0], 6);
+  out.set(tiff, 12);
+  return out.buffer;
+}
+
 const jpegDetection: Detection = {
   kind: "image",
   label: "JPEG image",
@@ -355,6 +408,86 @@ describe("ImageViewer", () => {
     expect(lastDrawn()).toBe(0);
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it("shows the parsed EXIF camera, date taken and dimensions in the info panel", async () => {
+    const source: FileSource = { ...makeSource("holiday.jpg", 4096), readAll: async () => exifJpeg() };
+
+    await act(async () => {
+      root.render(<ImageViewer source={source} detection={jpegDetection} onReady={vi.fn()} onOpen={vi.fn()} />);
+    });
+    const img = container.querySelector("img")!;
+    await act(async () => {
+      Object.defineProperty(img, "naturalWidth", { value: 4032, configurable: true });
+      Object.defineProperty(img, "naturalHeight", { value: 3024, configurable: true });
+      img.dispatchEvent(new Event("load"));
+    });
+
+    const infoBtn = container.querySelector('button[aria-label="Image info"]') as HTMLButtonElement;
+    await act(async () => {
+      infoBtn.click();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const panel = container.querySelector('.image-info-panel')!;
+    expect(panel).not.toBeNull();
+    const text = panel.textContent ?? "";
+    expect(text).toContain("Camera");
+    expect(text).toContain("Canon EOS R5");
+    expect(text).toContain("Date taken");
+    expect(text).toContain("2021:02:03 04:05:06");
+    expect(text).toContain("Dimensions");
+    expect(text).toContain("4032 × 3024");
+  });
+
+  it("falls back to the plain img when ImageDecoder fails, then to the error card", async () => {
+    class BrokenImageDecoder {
+      constructor() {
+        throw new Error("image decoding is not available for this profile");
+      }
+    }
+    vi.stubGlobal("ImageDecoder", BrokenImageDecoder);
+    vi.stubGlobal("createImageBitmap", undefined);
+    const onFallback = vi.fn();
+    const gifDetection: Detection = { kind: "image", label: "GIF image", ext: "gif", by: "signature" };
+
+    await act(async () => {
+      root.render(
+        <ImageViewer
+          source={makeSource("anim.gif")}
+          detection={gifDetection}
+          onReady={vi.fn()}
+          onOpen={vi.fn()}
+          onFallback={onFallback}
+        />,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // No blank animation canvas: the plain <img> takes over.
+    expect(container.querySelector("canvas")).toBeNull();
+    const img = container.querySelector('img[src="blob:mock-anim.gif"]');
+    expect(img).not.toBeNull();
+
+    await act(async () => {
+      img!.dispatchEvent(new Event("error"));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain("Could not decode image");
+    const hexBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("View as hex"),
+    );
+    expect(hexBtn).not.toBeUndefined();
+    await act(async () => {
+      hexBtn!.click();
+    });
+    expect(onFallback).toHaveBeenCalledWith("binary");
   });
 
   it("detects each sibling's own format instead of decoding a .jpg as the first file's GIF", async () => {

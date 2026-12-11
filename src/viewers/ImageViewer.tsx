@@ -31,6 +31,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
   const [frameIndex, setFrameIndex] = useState(0);
   const [frameCount, setFrameCount] = useState(0);
   const [frameDurations, setFrameDurations] = useState<number[]>([]);
+  const [animFailed, setAnimFailed] = useState(false);
   const animCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const animFrames = useRef<{ image: VideoFrame; duration: number }[]>([]);
   const hasImageDecoder = typeof globalThis.ImageDecoder !== "undefined";
@@ -46,6 +47,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     setFrameIndex(0);
     setFrameCount(0);
     setFrameDurations([]);
+    setAnimFailed(false);
     animFrames.current = [];
   }, []);
 
@@ -138,6 +140,8 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     [currentSource, source, detection],
   );
   const isAnimated = ownDetection.ext === "gif" || ownDetection.ext === "webp" || ownDetection.ext === "apng";
+  // A broken ImageDecoder must not leave a blank canvas: fall back to the plain <img>.
+  const animatable = isAnimated && hasImageDecoder && !animFailed;
   const isLargeFile = currentSource.size > 15 * 1024 * 1024;
 
   // Fast preview for large photos (>15 MB) before full <img> decode completes.
@@ -200,7 +204,9 @@ export default function ImageViewer({ source, detection, onReady, active = true,
         }
       }
       if (!cancelled) setFrameDurations(frames.map((f) => f.duration));
-    }).catch(() => {});
+    }).catch(() => {
+      if (!cancelled) setAnimFailed(true);
+    });
 
     return () => {
       cancelled = true;
@@ -212,17 +218,17 @@ export default function ImageViewer({ source, detection, onReady, active = true,
 
   // Draw the current frame, then hold it for that frame's own ImageDecoder duration.
   useEffect(() => {
-    if (!isAnimated || !hasImageDecoder) return;
+    if (!animatable) return;
     drawAnimFrame(frameIndex);
     if (paused || frameCount <= 1 || frameDurations.length === 0) return;
     const id = window.setTimeout(() => {
       setFrameIndex((i) => (i + 1) % frameCount);
     }, frameDurations[frameIndex] ?? 100);
     return () => window.clearTimeout(id);
-  }, [isAnimated, hasImageDecoder, paused, frameCount, frameIndex, frameDurations]);
+  }, [animatable, paused, frameCount, frameIndex, frameDurations]);
 
   useEffect(() => {
-    if (!active || !isAnimated || !hasImageDecoder || frameCount <= 1) return;
+    if (!active || !animatable || frameCount <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (isInputFocused() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === ",") {
@@ -237,7 +243,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, isAnimated, hasImageDecoder, frameCount]);
+  }, [active, animatable, frameCount]);
 
   const isUnsupported = /not supported/i.test(ownDetection.label);
   if (isUnsupported) {
@@ -306,7 +312,7 @@ export default function ImageViewer({ source, detection, onReady, active = true,
           <button onClick={() => goSibling(siblingIndex + 1)} disabled={siblingIndex >= siblings.length - 1} aria-label="Next image" title="Next (→)">›</button>
         </>
       )}
-      {isAnimated && hasImageDecoder && (
+      {animatable && (
         <>
           <button onClick={() => setPaused((p) => !p)} aria-label={paused ? "Play animation" : "Pause animation"}>
             {paused ? "▶" : "⏸"}
@@ -342,10 +348,10 @@ export default function ImageViewer({ source, detection, onReady, active = true,
       sidePanel={infoPanel}
       render={(style) => (
         <>
-          {isAnimated && hasImageDecoder && (
+          {animatable && (
             <canvas ref={animCanvasRef} style={style} aria-label={currentSource.name} />
           )}
-          {(!isAnimated || !hasImageDecoder) && (
+          {!animatable && (
             <>
               {showPreview && <img src={previewUrl!} alt="" aria-hidden="true" style={style} draggable={false} />}
               <img
