@@ -134,6 +134,24 @@ u_${EXT}_friendly_done:
   !insertmacro UniViewRegisterExt mkv video "Matroska video"
   ; .ogv (video)
   !insertmacro UniViewRegisterExt ogv video "Ogg video"
+  ; .mpeg (video)
+  !insertmacro UniViewRegisterExt mpeg video "MPEG video"
+  ; .mpg (video)
+  !insertmacro UniViewRegisterExt mpg video "MPEG video"
+  ; .avi (video)
+  !insertmacro UniViewRegisterExt avi video "AVI video"
+  ; .wmv (video)
+  !insertmacro UniViewRegisterExt wmv video "Windows Media video"
+  ; .flv (video)
+  !insertmacro UniViewRegisterExt flv video "Flash video"
+  ; .3gp (video)
+  !insertmacro UniViewRegisterExt 3gp video "3GPP video"
+  ; .3g2 (video)
+  !insertmacro UniViewRegisterExt 3g2 video "3GPP2 video"
+  ; .m2ts (video)
+  !insertmacro UniViewRegisterExt m2ts video "Blu-ray video"
+  ; .mts (video)
+  !insertmacro UniViewRegisterExt mts video "AVCHD video"
   ; .mp3 (audio)
   !insertmacro UniViewRegisterExt mp3 audio "MP3 audio"
   ; .m4a (audio)
@@ -148,6 +166,20 @@ u_${EXT}_friendly_done:
   !insertmacro UniViewRegisterExt opus audio "Opus audio"
   ; .flac (audio)
   !insertmacro UniViewRegisterExt flac audio "FLAC audio"
+  ; .wave (audio)
+  !insertmacro UniViewRegisterExt wave audio "WAV audio"
+  ; .oga (audio)
+  !insertmacro UniViewRegisterExt oga audio "Ogg audio"
+  ; .weba (audio)
+  !insertmacro UniViewRegisterExt weba audio "WebM audio"
+  ; .wma (audio)
+  !insertmacro UniViewRegisterExt wma audio "Windows Media audio"
+  ; .aiff (audio)
+  !insertmacro UniViewRegisterExt aiff audio "AIFF audio"
+  ; .aif (audio)
+  !insertmacro UniViewRegisterExt aif audio "AIFF audio"
+  ; .amr (audio)
+  !insertmacro UniViewRegisterExt amr audio "AMR audio"
   ; .zip (archive)
   !insertmacro UniViewRegisterExt zip archive "ZIP archive"
   ; .cbz (archive)
@@ -316,6 +348,42 @@ u_${EXT}_friendly_done:
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.ogv\OpenWithProgids" "UniView.ogv"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.ogv"
 
+  ; .mpeg (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.mpeg\OpenWithProgids" "UniView.mpeg"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mpeg"
+
+  ; .mpg (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.mpg\OpenWithProgids" "UniView.mpg"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mpg"
+
+  ; .avi (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.avi\OpenWithProgids" "UniView.avi"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.avi"
+
+  ; .wmv (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.wmv\OpenWithProgids" "UniView.wmv"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wmv"
+
+  ; .flv (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.flv\OpenWithProgids" "UniView.flv"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.flv"
+
+  ; .3gp (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.3gp\OpenWithProgids" "UniView.3gp"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.3gp"
+
+  ; .3g2 (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.3g2\OpenWithProgids" "UniView.3g2"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.3g2"
+
+  ; .m2ts (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.m2ts\OpenWithProgids" "UniView.m2ts"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.m2ts"
+
+  ; .mts (video)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.mts\OpenWithProgids" "UniView.mts"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mts"
+
   ; .mp3 (audio)
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.mp3\OpenWithProgids" "UniView.mp3"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.mp3"
@@ -343,6 +411,34 @@ u_${EXT}_friendly_done:
   ; .flac (audio)
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.flac\OpenWithProgids" "UniView.flac"
   DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.flac"
+
+  ; .wave (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.wave\OpenWithProgids" "UniView.wave"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wave"
+
+  ; .oga (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.oga\OpenWithProgids" "UniView.oga"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.oga"
+
+  ; .weba (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.weba\OpenWithProgids" "UniView.weba"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.weba"
+
+  ; .wma (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.wma\OpenWithProgids" "UniView.wma"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.wma"
+
+  ; .aiff (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.aiff\OpenWithProgids" "UniView.aiff"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aiff"
+
+  ; .aif (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.aif\OpenWithProgids" "UniView.aif"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.aif"
+
+  ; .amr (audio)
+  DeleteRegValue SHELL_CONTEXT "Software\Classes\.amr\OpenWithProgids" "UniView.amr"
+  DeleteRegKey SHELL_CONTEXT "Software\Classes\UniView.amr"
 
   ; .zip (archive)
   DeleteRegValue SHELL_CONTEXT "Software\Classes\.zip\OpenWithProgids" "UniView.zip"

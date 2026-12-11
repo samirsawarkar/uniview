@@ -36,7 +36,9 @@ const TEXT_EXTS = new Set([
 ]);
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdx"]);
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "jfif", "pjpeg", "gif", "webp", "bmp", "ico", "avif", "svg", "apng"]);
-const VIDEO_EXTS = new Set(["mp4", "m4v", "mov", "webm", "mkv", "ogv", "3gp", "3g2", "avi", "wmv", "flv", "mpeg", "mpg", "m2ts", "mts"]);
+const VIDEO_EXTS = new Set(["mp4", "m4v", "mov", "webm", "mkv", "ogv", "3gp", "3g2", "avi", "wmv", "flv", "mpeg", "mpg", "m2ts"]);
+// .ts and .mts are TypeScript source far more often than camera video, so they are detected by content
+// only (isTransportStream) and stay code otherwise.
 const AUDIO_EXTS = new Set(["mp3", "m4a", "aac", "wav", "wave", "ogg", "oga", "opus", "flac", "weba", "wma", "aiff", "aif", "mid", "midi", "amr"]);
 const SHEET_EXTS = new Set(["xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "ods", "fods", "csv", "tsv", "numbers"]);
 const FONT_EXTS = new Set(["ttf", "otf", "woff", "woff2", "ttc", "otc"]);
@@ -63,6 +65,25 @@ function ascii(b: Uint8Array, start: number, len: number): string {
 
 function make(kind: FormatKind, ext: string, by: Detection["by"], label?: string, language?: string): Detection {
   return { kind, ext, by, label: label ?? LABELS[kind], ...(language ? { language } : {}) };
+}
+
+/**
+ * MPEG transport stream: 0x47 sync byte every 188 bytes, or every 192 bytes at offset 4 (M2TS, what
+ * AVCHD and Blu-ray cameras write). Five packets when the buffer has room, never fewer than three,
+ * and a printable head rules the signature out: source code that happens to hold a few 'G' bytes at
+ * packet offsets must stay text.
+ */
+function isTransportStream(b: Uint8Array): boolean {
+  if (looksLikeText(b.subarray(0, 1024))) return false;
+  for (const [start, stride] of [[0, 188], [4, 192]]) {
+    const available = Math.floor((b.length - 1 - start!) / stride!) + 1;
+    if (available < 3) continue;
+    const needed = Math.min(available, 5);
+    let sync = 0;
+    while (sync < needed && b[start! + sync * stride!] === 0x47) sync++;
+    if (sync === needed) return true;
+  }
+  return false;
 }
 
 /** Names of entries whose local headers appear in the leading bytes of a ZIP. */
@@ -209,7 +230,7 @@ export function detect(name: string, head: Uint8Array, mimeHint?: string): Detec
   if (ascii(b, 0, 4) === "OggS") {
     return VIDEO_EXTS.has(ext) ? make("video", ext, "signature", "Ogg video") : make("audio", ext, "signature", "Ogg audio");
   }
-  if (b.length > 376 && b[0] === 0x47 && b[188] === 0x47 && b[376] === 0x47) return make("video", ext, "signature", "MPEG transport stream");
+  if (isTransportStream(b)) return make("video", ext, "signature", "MPEG transport stream");
   if (ascii(b, 0, 4) === "fLaC") return make("audio", ext, "signature", "FLAC audio");
   if (ascii(b, 0, 3) === "ID3" || (b.length > 1 && b[0] === 0xff && (b[1]! & 0xe0) === 0xe0 && (ext === "mp3" || ext === "aac" || ext === ""))) {
     return make("audio", ext, "signature", ascii(b, 0, 3) === "ID3" || ext === "mp3" ? "MP3 audio" : "Audio");

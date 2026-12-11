@@ -149,7 +149,11 @@ describe("review-sidecar-conflict", () => {
 
   // Regression test: identical except persisted:false -> conflict (persisted:false result, note sidecar_conflict, file untouched)
   it("identical except persisted:false -> conflict (persisted:false result, note sidecar_conflict, file untouched)", async () => {
-    const store = createDecisionStore({ dir: storeDir, fs });
+    const fixedTime = "2026-10-25T12:00:00.000Z";
+    const fixedTimeMs = new Date(fixedTime).getTime();
+    // The store shares the frozen clock: otherwise its retention sweep sees the freshly written record
+    // as older than ttlDays (real time vs. the fixed decidedAt) and deletes it before the rewrite.
+    const store = createDecisionStore({ dir: storeDir, fs, now: () => fixedTimeMs });
     const receiptPath = path.join(testDir, "task-persisted-mismatch.receipt.json");
     await fs.writeFile(receiptPath, JSON.stringify({ uniview: "receipt/1" }));
 
@@ -157,7 +161,6 @@ describe("review-sidecar-conflict", () => {
     const reviewId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const receiptDigest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const SHA = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
-    const fixedTime = "2026-10-25T12:00:00.000Z";
 
     const existingExceptPersistedFalse = {
       uniview: "decision/1",
@@ -191,7 +194,6 @@ describe("review-sidecar-conflict", () => {
       verifiedAt: fixedTime,
     };
 
-    const fixedTimeMs = new Date(fixedTime).getTime();
     const verifier = createVerifier({
       openAgentPath: async () => ({ ok: false, code: "not_found" }),
       now: () => fixedTimeMs,

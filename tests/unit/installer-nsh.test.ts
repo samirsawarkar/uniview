@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { detect } from "../../src/core/detect";
 
 const ROOT = process.cwd();
 const INSTALLER = path.join(ROOT, "build", "installer.nsh");
@@ -14,8 +15,10 @@ const EXTENSIONS = [
   "pdf", "docx", "docm", "dotx", "xlsx", "xlsm", "xlsb", "xls", "ods", "csv", "tsv",
   "pptx", "pptm", "ppsx", "potx", "epub", "md", "markdown", "png", "jpg", "jpeg",
   "gif", "webp", "bmp", "svg", "tif", "tiff", "avif", "ico", "mp4", "m4v", "mov",
-  "webm", "mkv", "ogv", "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac", "zip",
-  "cbz", "json", "txt", "log", "ttf", "otf", "woff", "woff2", "doc", "ppt",
+  "webm", "mkv", "ogv", "mpeg", "mpg", "avi", "wmv", "flv", "3gp", "3g2", "m2ts", "mts",
+  "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac",
+  "wave", "oga", "weba", "wma", "aiff", "aif", "amr",
+  "zip", "cbz", "json", "txt", "log", "ttf", "otf", "woff", "woff2", "doc", "ppt",
 ];
 
 const FAMILIES = [
@@ -211,6 +214,46 @@ describe("installer.nsh generator", () => {
   it("refreshes Explorer icons at the end of both macros", () => {
     expect(macroBody(generated, "customInstall").trimEnd().endsWith(SHCHANGE)).toBe(true);
     expect(macroBody(generated, "customUnInstall").trimEnd().endsWith(SHCHANGE)).toBe(true);
+  });
+});
+
+describe("installer covers every media extension detect.ts recognises", () => {
+  // detect.ts labels these as audio, but the FFmpeg media pipeline cannot play them: MIDI is a score
+  // for a synthesiser, not audio samples, and its demuxers (smf, libopenmpt) are not in
+  // FORMAT_WHITELIST in electron/lib/ffmpeg-media.mjs. Registering them would hand UniView a file it
+  // can only refuse, so they are deliberately left out of the installer.
+  const NOT_PLAYABLE_BY_MEDIA_PIPELINE = new Set(["mid", "midi"]);
+
+  // The two sets are read from the source so a new video/audio extension in detect.ts cannot be
+  // added without the installer registering it too.
+  function mediaExtensions(setName: "VIDEO_EXTS" | "AUDIO_EXTS"): string[] {
+    const source = readFileSync(path.join(ROOT, "src", "core", "detect.ts"), "utf8");
+    const set = source.match(new RegExp(`const ${setName} = new Set\\(\\[([^\\]]*)\\]\\)`));
+    expect(set, `src/core/detect.ts must define ${setName}`).toBeTruthy();
+    return [...set![1]!.matchAll(/"([a-z0-9]+)"/g)]
+      .map((m) => m[1]!)
+      .filter((ext) => !NOT_PLAYABLE_BY_MEDIA_PIPELINE.has(ext));
+  }
+
+  it("registers every detect.ts video and audio extension with the matching icon family", () => {
+    const install = macroBody(readFileSync(INSTALLER, "utf8"), "customInstall");
+    const byExt = new Map(registrations(install).map((registration) => [registration.ext, registration]));
+
+    for (const [setName, family] of [
+      ["VIDEO_EXTS", "video"],
+      ["AUDIO_EXTS", "audio"],
+    ] as const) {
+      const extensions = mediaExtensions(setName);
+      // Sanity check on the parse: detect.ts really classifies each of them as this family.
+      for (const ext of extensions) expect(detect(`file.${ext}`, new Uint8Array(0)).kind, ext).toBe(family);
+      expect(extensions.length).toBeGreaterThan(10);
+
+      for (const ext of extensions) {
+        const registration = byExt.get(ext);
+        expect(registration, `.${ext} must be registered in build/installer.nsh`).toBeTruthy();
+        expect(registration!.family, `.${ext} icon family`).toBe(family);
+      }
+    }
   });
 });
 
