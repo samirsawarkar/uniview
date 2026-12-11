@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { renderSVG } from "uqr";
 import type { ShareApi, ShareState } from "../../core/types";
 
@@ -9,6 +9,34 @@ export function SharingPanel({ share }: { share: ShareApi }) {
   const [confirm, setConfirm] = useState<{ path: string; name: string } | null>(null);
   const [syncthing, setSyncthing] = useState<{ label: string; path: string }[] | null>(null);
   const [now, setNow] = useState(Date.now());
+  const opener = useRef<HTMLElement | null>(null);
+
+  const rememberOpener = () => {
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  };
+
+  const closeConfirm = () => {
+    setConfirm(null);
+    opener.current?.focus();
+  };
+
+  const openConfirm = (path: string, name: string) => {
+    rememberOpener();
+    setConfirm({ path, name });
+  };
+
+  // Escape closes the permission screen like Cancel, and focus goes back to the control that opened it.
+  useEffect(() => {
+    if (!confirm) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      setConfirm(null);
+      opener.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm]);
 
   useEffect(() => {
     let live = true;
@@ -32,11 +60,13 @@ export function SharingPanel({ share }: { share: ShareApi }) {
     }
   };
 
-  const chooseFolder = () =>
-    run(async () => {
+  const chooseFolder = () => {
+    rememberOpener();
+    return run(async () => {
       const path = await share.pickFolder();
       if (path) setConfirm({ path, name: path.split(/[\\/]/).filter(Boolean).pop() ?? path });
     });
+  };
 
   const qr = useMemo(() => (state?.offer ? renderSVG(state.offer.text, { ecc: "M", border: 2, pixelSize: 6, whiteColor: "#ffffff", blackColor: "#111111" }) : ""), [state?.offer]);
 
@@ -94,7 +124,7 @@ export function SharingPanel({ share }: { share: ShareApi }) {
                 <p className="muted small">No Syncthing folders found on this computer.</p>
               ) : (
                 syncthing.map((f) => (
-                  <button key={f.path} className="link block" onClick={() => setConfirm({ path: f.path, name: f.label })}>
+                  <button key={f.path} className="link block" onClick={() => openConfirm(f.path, f.label)}>
                     {f.label} <span className="muted small">{f.path}</span>
                   </button>
                 ))
@@ -174,7 +204,7 @@ export function SharingPanel({ share }: { share: ShareApi }) {
             </ul>
             <p className="muted small">You can stop sharing this folder or remove a device at any time.</p>
             <div className="row right">
-              <button onClick={() => setConfirm(null)}>Cancel</button>
+              <button onClick={closeConfirm}>Cancel</button>
               <button
                 className="primary"
                 data-testid="confirm-share"

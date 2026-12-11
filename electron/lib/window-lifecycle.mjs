@@ -43,20 +43,25 @@ export function isNewWindowShortcut(input, platform = process.platform) {
 
 /**
  * Remembers whether a window was maximised when it entered full screen and restores it on leave.
- * Listens to the window's own events, so the IPC handler, the View menu, the OS and shortcuts all
- * take the same path.
+ * Electron clears the maximised state as the window switches, so the value is tracked from the
+ * window's own maximise/unmaximise/restore events while it is not full screen. Listens to the
+ * window's events, so the IPC handler, the View menu, the OS and shortcuts all take the same path.
  *
  * @param {object} window - Electron BrowserWindow
  * @returns {void}
  */
 export function attachFullScreenRestore(window) {
-  let maximizedBefore = false;
-  window.on("enter-full-screen", () => {
-    maximizedBefore = typeof window.isMaximized === "function" && window.isMaximized() === true;
-  });
+  const readMaximized = () => typeof window.isMaximized === "function" && window.isMaximized() === true;
+  let maximized = readMaximized();
+  const track = () => {
+    if (typeof window.isFullScreen === "function" && window.isFullScreen() === true) return;
+    maximized = readMaximized();
+  };
+  window.on("maximize", track);
+  window.on("unmaximize", track);
+  window.on("restore", track);
   window.on("leave-full-screen", () => {
-    if (maximizedBefore && typeof window.maximize === "function") window.maximize();
-    maximizedBefore = false;
+    if (maximized && typeof window.maximize === "function") window.maximize();
   });
 }
 

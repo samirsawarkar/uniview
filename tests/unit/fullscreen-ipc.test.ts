@@ -3,18 +3,27 @@ import { attachFullScreenRestore, createSetFullScreenHandler } from "../../elect
 
 type Listener = () => void;
 
-/** BrowserWindow stand-in that emits the real enter/leave events setFullScreen produces. */
+/** BrowserWindow stand-in that emits the real events setFullScreen and maximise actions produce. */
 function makeWindow({ maximized = false } = {}) {
   const listeners = new Map<string, Listener[]>();
   const window = {
     fullScreen: false,
+    maximized,
     setFullScreen: vi.fn((on: boolean) => {
       window.fullScreen = on;
       window.emit(on ? "enter-full-screen" : "leave-full-screen");
     }),
     isFullScreen: () => window.fullScreen,
-    isMaximized: vi.fn(() => maximized),
-    maximize: vi.fn(),
+    // Electron 45 on Windows clears the maximised state as the window enters full screen.
+    isMaximized: vi.fn(() => !window.fullScreen && window.maximized),
+    maximize: vi.fn(() => {
+      window.maximized = true;
+      window.emit("maximize");
+    }),
+    unmaximize: vi.fn(() => {
+      window.maximized = false;
+      window.emit("unmaximize");
+    }),
     on: (event: string, cb: Listener) => {
       listeners.set(event, [...(listeners.get(event) ?? []), cb]);
     },
@@ -67,6 +76,8 @@ describe("uniview:set-full-screen handler", () => {
     });
 
     handler({ sender: "sender" } as never, true);
+    // Entering full screen already cleared it, so the restore must come from the tracked state.
+    expect(window.isMaximized()).toBe(false);
     handler({ sender: "sender" } as never, false);
 
     expect(window.setFullScreen).toHaveBeenNthCalledWith(1, true);
@@ -80,6 +91,7 @@ describe("uniview:set-full-screen handler", () => {
 
     // The View menu does exactly this: no IPC, no set-full-screen handler.
     window.setFullScreen(!window.isFullScreen());
+    expect(window.isMaximized()).toBe(false);
     window.setFullScreen(!window.isFullScreen());
 
     expect(window.maximize).toHaveBeenCalledTimes(1);
@@ -88,13 +100,57 @@ describe("uniview:set-full-screen handler", () => {
   it("does not maximise a window that was not maximised", () => {
     const window = makeWindow();
     attachFullScreenRestore(window);
-
-    window.setFullScreen(true);
-    // The pre-full-screen state must be read on the enter event, or restoration would be skipped.
     expect(window.isMaximized).toHaveBeenCalledTimes(1);
 
+    window.setFullScreen(true);
     window.setFullScreen(false);
+
     expect(window.maximize).not.toHaveBeenCalled();
+  });
+
+  it("tracks a window maximised while out of full screen", () => {
+    const window = makeWindow();
+    attachFullScreenRestore(window);
+
+    window.maximize();
+    window.setFullScreen(true);
+    expect(window.isMaximized()).toBe(false);
+    window.setFullScreen(false);
+
+    // Once by the user before full screen, once restored on leave.
+    expect(window.maximize).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets a window unmaximised before full screen", () => {
+    const window = makeWindow({ maximized: true });
+    attachFullScreenRestore(window);
+
+    window.unmaximize();
+    window.setFullScreen(true);
+    window.setFullScreen(false);
+
+    expect(window.maximize).not.toHaveBeenCalled();
+  });
+
+  it("ignores maximise events while the window is full screen", () => {
+    const window = makeWindow({ maximized: true });
+    attachFullScreenRestore(window);
+
+    window.setFullScreen(true);
+    window.emit("unmaximize");
+    window.setFullScreen(false);
+
+    expect(window.maximize).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-reads the window state on restore", () => {
+    const window = makeWindow();
+    attachFullScreenRestore(window);
+    window.isMaximized.mockClear();
+
+    window.emit("restore");
+
+    expect(window.isMaximized).toHaveBeenCalledTimes(1);
   });
 
   it("rejects a sender that is not the app's own frame", () => {

@@ -34,6 +34,7 @@ function makeSource(name: string) {
 
 const mockBridge = {
   kind: "electron" as const,
+  remoteTransport: {} as any,
   pickFiles: vi.fn(async () => [] as any[]),
   onExternalOpen: vi.fn((cb: (files: any[]) => void) => {
     externalOpenCb = cb;
@@ -195,6 +196,28 @@ describe("app-wide full screen", () => {
     await pressEsc();
     expect(app().classList.contains("is-fullscreen")).toBe(false);
     expect(container.querySelector(".chrome")).toBeTruthy();
+  });
+
+  it("Escape closes the pairing dialog first, then a second Escape leaves full screen", async () => {
+    await renderApp();
+    await enterWithF11();
+
+    const opener = container.querySelector<HTMLButtonElement>('[data-testid="connect-computer"]')!;
+    expect(opener).toBeTruthy();
+    opener.focus();
+    await act(async () => {
+      opener.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-testid="pair-dialog"]')).toBeTruthy();
+
+    await pressEsc();
+    expect(container.querySelector('[data-testid="pair-dialog"]')).toBeNull();
+    expect(app().classList.contains("is-fullscreen")).toBe(true);
+    expect(document.activeElement).toBe(opener);
+
+    await pressEsc();
+    expect(app().classList.contains("is-fullscreen")).toBe(false);
   });
 
   it("any open element in the active tab marked data-escape-layer consumes Escape", async () => {

@@ -17,6 +17,7 @@ export interface LiveWindowLike {
 
 export interface FullScreenWindowLike {
   setFullScreen(on: boolean): void;
+  isFullScreen?(): boolean;
   isMaximized?(): boolean;
   maximize?(): void;
   on(event: string, listener: () => void): void;
